@@ -135,20 +135,33 @@ describe("getServerSecret", () => {
     expect(getServerSecret()).toBe("explicit-app-secret");
   });
 
-  it("handles GOOGLE_PRIVATE_KEY containing literal \\n escapes without throwing", () => {
+  it("handles GOOGLE_PRIVATE_KEY containing literal \\n escapes and optional surrounding quotes consistently", () => {
     delete process.env.APP_SECRET;
     process.env.GOOGLE_PRIVATE_KEY =
       "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\\n-----END PRIVATE KEY-----\\n";
 
-    const derived1 = getServerSecret();
-    const derived2 = getServerSecret();
+    const derivedWithTrailingNewline = getServerSecret();
+    expect(derivedWithTrailingNewline).toBeTruthy();
+    expect(derivedWithTrailingNewline).not.toContain("BEGIN PRIVATE KEY");
 
-    expect(derived1).toBeTruthy();
-    expect(derived1).toBe(derived2);
-    expect(derived1).not.toContain("BEGIN PRIVATE KEY");
+    process.env.GOOGLE_PRIVATE_KEY =
+      '"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\\n-----END PRIVATE KEY-----\\n"';
+    expect(getServerSecret()).toBe(derivedWithTrailingNewline);
+
+    process.env.GOOGLE_PRIVATE_KEY =
+      "'-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\\n-----END PRIVATE KEY-----\\n'";
+    expect(getServerSecret()).toBe(derivedWithTrailingNewline);
+
+    process.env.GOOGLE_PRIVATE_KEY =
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----";
+    const derivedActualNewlines = getServerSecret();
+
+    process.env.GOOGLE_PRIVATE_KEY =
+      '"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\\n-----END PRIVATE KEY-----"';
+    expect(getServerSecret()).toBe(derivedActualNewlines);
   });
 
-  it("returns deterministic dev fallback when neither env var is set", () => {
+  it("returns deterministic dev fallback when neither env var is set or key is empty quotes", () => {
     delete process.env.APP_SECRET;
     delete process.env.GOOGLE_PRIVATE_KEY;
 
@@ -156,6 +169,9 @@ describe("getServerSecret", () => {
     const fallback2 = getServerSecret();
     expect(fallback1).toBeTruthy();
     expect(fallback1).toBe(fallback2);
+
+    process.env.GOOGLE_PRIVATE_KEY = '""';
+    expect(getServerSecret()).toBe(fallback1);
   });
 });
 

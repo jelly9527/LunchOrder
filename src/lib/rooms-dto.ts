@@ -11,13 +11,21 @@ export function hasRoomPassword(
   return room.roomPasswordHash.trim().length > 0;
 }
 
+export interface ToPublicRoomOptions {
+  itemCount?: number;
+  participantCount?: number;
+  redactDetails?: boolean;
+}
+
 /**
  * Projects an internal `RoomRecord` into a public DTO with `roomPasswordHash`
  * and `hostCodeHash` stripped and `hasPassword` derived.
+ * When `options.redactDetails` is true, sensitive room metadata (`menuNote`,
+ * `hostNotes`, `orderedGroups`, `customFields`) is redacted.
  */
 export function toPublicRoom(
   room: RoomRecord,
-  counts?: { itemCount?: number; participantCount?: number },
+  options?: ToPublicRoomOptions,
 ): RoomPublic {
   const {
     roomPasswordHash,
@@ -27,14 +35,22 @@ export function toPublicRoom(
 
   const publicRoom: RoomPublic = {
     ...publicFields,
+    ...(options?.redactDetails
+      ? {
+          menuNote: "",
+          hostNotes: "",
+          orderedGroups: {},
+          customFields: [],
+        }
+      : {}),
     hasPassword: roomPasswordHash.trim().length > 0,
   };
 
-  if (counts?.itemCount !== undefined) {
-    publicRoom.itemCount = counts.itemCount;
+  if (options?.itemCount !== undefined) {
+    publicRoom.itemCount = options.itemCount;
   }
-  if (counts?.participantCount !== undefined) {
-    publicRoom.participantCount = counts.participantCount;
+  if (options?.participantCount !== undefined) {
+    publicRoom.participantCount = options.participantCount;
   }
 
   return publicRoom;

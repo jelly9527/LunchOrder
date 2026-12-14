@@ -1493,7 +1493,7 @@ export default function RoomClient({ roomId }: { roomId: string }) {
                         type={showHostCode ? "text" : "password"}
                         value={hostCodeInput}
                         onChange={(event) => {
-                          setHostCodeInput(event.target.value);
+                          setHostCodeInput(event.target.value.toUpperCase());
                           setGateError(null);
                         }}
                         placeholder="輸入 6 碼團主管理密碼"
@@ -2512,7 +2512,7 @@ export default function RoomClient({ roomId }: { roomId: string }) {
                     type={showHostCode ? "text" : "password"}
                     value={hostCodeInput}
                     onChange={(event) => {
-                      setHostCodeInput(event.target.value);
+                      setHostCodeInput(event.target.value.toUpperCase());
                       setHostVerifyError(null);
                     }}
                     placeholder="輸入管理密碼"

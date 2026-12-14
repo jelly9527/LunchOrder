@@ -1,4 +1,7 @@
 import { google } from "googleapis";
+import { normalizePrivateKey } from "@/lib/crypto";
+
+export { normalizePrivateKey };
 
 /**
  * Abstraction over Google Sheets API v4 operations used by LunchOrderRepository.
@@ -11,21 +14,6 @@ export interface SheetsAdapter {
   appendValues(range: string, values: string[][]): Promise<void>;
   updateValues(range: string, values: string[][]): Promise<void>;
   deleteRow(sheetTitle: string, rowNumber: number): Promise<void>;
-}
-
-/**
- * Normalizes a Service Account private key read from environment variables by
- * removing optional surrounding quotes and converting literal `\n` escapes to newlines.
- */
-export function normalizePrivateKey(rawKey: string): string {
-  let trimmed = rawKey.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    trimmed = trimmed.slice(1, -1);
-  }
-  return trimmed.replace(/\\n/g, "\n");
 }
 
 /**

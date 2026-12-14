@@ -11,9 +11,25 @@ const HOST_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const DEV_FALLBACK_SECRET = "lunch-order-dev-fallback-secret";
 
 /**
+ * Normalizes a Service Account private key read from environment variables by
+ * removing optional surrounding quotes and converting literal `\n` escapes to newlines.
+ */
+export function normalizePrivateKey(rawKey: string): string {
+  let trimmed = rawKey.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1);
+  }
+  return trimmed.replace(/\\n/g, "\n");
+}
+
+/**
  * Returns the server-side HMAC signing secret.
  * Prefers `APP_SECRET`, falls back to an HMAC derived from `GOOGLE_PRIVATE_KEY`
- * (normalizing literal `\n` escapes), and uses a deterministic dev fallback if unset.
+ * (stripping optional surrounding quotes and normalizing literal `\n` escapes),
+ * and uses a deterministic dev fallback if unset.
  */
 export function getServerSecret(): string {
   const appSecret = process.env.APP_SECRET?.trim();
@@ -21,9 +37,11 @@ export function getServerSecret(): string {
     return appSecret;
   }
 
-  const rawPrivateKey = process.env.GOOGLE_PRIVATE_KEY?.trim();
-  if (rawPrivateKey) {
-    const normalizedKey = rawPrivateKey.replace(/\\n/g, "\n");
+  const rawPrivateKey = process.env.GOOGLE_PRIVATE_KEY ?? "";
+  const normalizedKey = rawPrivateKey.trim()
+    ? normalizePrivateKey(rawPrivateKey)
+    : "";
+  if (normalizedKey) {
     return createHmac("sha256", "lunch-order-server-secret")
       .update(normalizedKey)
       .digest("hex");

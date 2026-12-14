@@ -51,7 +51,9 @@ export async function GET(
       room.roomId,
       hasRoomPassword(room),
     );
-    const publicRoom = toPublicRoom(room);
+    const publicRoom = toPublicRoom(room, {
+      redactDetails: !access.hasRoomAccess,
+    });
 
     if (!access.hasRoomAccess) {
       return NextResponse.json(

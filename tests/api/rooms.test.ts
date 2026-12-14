@@ -333,7 +333,12 @@ describe("Rooms API Route Handlers", () => {
       expect(storedRoom?.hostCodeHash).toBeTruthy();
       expect(storedRoom?.hostCodeHash).not.toBe(body.hostCode);
 
-      // Add an order item to check aggregated counts in GET /api/rooms
+      // Add hostNotes/orderedGroups and an order item to check redaction + counts in GET /api/rooms
+      await currentRepo.updateRoom(body.room.roomId, (current) => ({
+        ...current,
+        hostNotes: "12:00 準時領餐",
+        orderedGroups: { '["招牌鍋貼",65,[]]': true },
+      }));
       await currentRepo.addOrderItem(
         makeOrderItem({
           itemId: "item-1",
@@ -352,6 +357,10 @@ describe("Rooms API Route Handlers", () => {
       expect(listBody.rooms[0]).toMatchObject({
         roomId: body.room.roomId,
         hasPassword: true,
+        menuNote: "",
+        hostNotes: "",
+        orderedGroups: {},
+        customFields: [],
         itemCount: 2,
         participantCount: 1,
       });
@@ -396,18 +405,37 @@ describe("Rooms API Route Handlers", () => {
   });
 
   describe("GET /api/rooms/[roomId] & POST verify-room", () => {
-    it("hides items and suggestions when password-locked without cookie, and reveals them after verify-room", async () => {
+    it("hides items, suggestions, and sensitive room details when password-locked without cookie, and reveals them after verify-room", async () => {
+      const customFields = [
+        {
+          id: "spice",
+          label: "辣度",
+          type: "select",
+          options: ["不辣", "小辣"],
+          required: true,
+        },
+      ];
+      const orderedGroups = { '["招牌鍋貼",65,[]]': true };
+
       const createRes = await createRoom(
         makeJsonRequest("http://localhost/api/rooms", "POST", {
           hostNickname: "小明",
           orderDate: "2026-12-14",
           restaurantName: "八方雲集",
           paymentMethod: "現金",
+          menuNote: "https://example.com/secret-menu",
           roomPassword: "lunch-pw",
+          customFields,
         }),
       );
       const created = await createRes.json();
       const roomId: string = created.room.roomId;
+
+      await currentRepo.updateRoom(roomId, (current) => ({
+        ...current,
+        hostNotes: "12:15 一樓大廳取餐",
+        orderedGroups,
+      }));
 
       await currentRepo.addOrderItem(
         makeOrderItem({
@@ -427,6 +455,21 @@ describe("Rooms API Route Handlers", () => {
         "2026-12-13T04:00:00.000Z",
       );
 
+      // Locked GET /api/rooms redacts menuNote, hostNotes, orderedGroups, customFields
+      const listRes = await listRooms();
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json();
+      expectNoSecretHashes(listBody);
+      expect(listBody.rooms).toHaveLength(1);
+      expect(listBody.rooms[0]).toMatchObject({
+        roomId,
+        hasPassword: true,
+        menuNote: "",
+        hostNotes: "",
+        orderedGroups: {},
+        customFields: [],
+      });
+
       // Locked GET without cookie
       const unauthRes = await getRoomDetail(
         new NextRequest(`http://localhost/api/rooms/${roomId}`),
@@ -436,6 +479,10 @@ describe("Rooms API Route Handlers", () => {
       const unauthBody = await unauthRes.json();
       expectNoSecretHashes(unauthBody);
       expect(unauthBody.room.hasPassword).toBe(true);
+      expect(unauthBody.room.menuNote).toBe("");
+      expect(unauthBody.room.hostNotes).toBe("");
+      expect(unauthBody.room.orderedGroups).toEqual({});
+      expect(unauthBody.room.customFields).toEqual([]);
       expect(unauthBody.access).toEqual({
         hasRoomAccess: false,
         isHost: false,
@@ -468,7 +515,7 @@ describe("Rooms API Route Handlers", () => {
       expect(roomCookie).toBeDefined();
       expect(roomCookie?.httpOnly).toBe(true);
 
-      // Authenticated GET with room cookie reveals items & suggestions
+      // Authenticated GET with room cookie reveals room details, items & suggestions
       const authRes = await getRoomDetail(
         new NextRequest(`http://localhost/api/rooms/${roomId}`, {
           headers: {
@@ -480,6 +527,10 @@ describe("Rooms API Route Handlers", () => {
       expect(authRes.status).toBe(200);
       const authBody = await authRes.json();
       expectNoSecretHashes(authBody);
+      expect(authBody.room.menuNote).toBe("https://example.com/secret-menu");
+      expect(authBody.room.hostNotes).toBe("12:15 一樓大廳取餐");
+      expect(authBody.room.orderedGroups).toEqual(orderedGroups);
+      expect(authBody.room.customFields).toEqual(customFields);
       expect(authBody.access).toEqual({
         hasRoomAccess: true,
         isHost: false,
@@ -491,7 +542,7 @@ describe("Rooms API Route Handlers", () => {
         { itemName: "玉米濃湯", unitPrice: 35, source: "history" },
       ]);
 
-      // Tampered room cookie is rejected and omits items/suggestions
+      // Tampered room cookie is rejected and redacts details + omits items/suggestions
       const tamperedRes = await getRoomDetail(
         new NextRequest(`http://localhost/api/rooms/${roomId}`, {
           headers: {
@@ -502,6 +553,10 @@ describe("Rooms API Route Handlers", () => {
       );
       expect(tamperedRes.status).toBe(200);
       const tamperedBody = await tamperedRes.json();
+      expect(tamperedBody.room.menuNote).toBe("");
+      expect(tamperedBody.room.hostNotes).toBe("");
+      expect(tamperedBody.room.orderedGroups).toEqual({});
+      expect(tamperedBody.room.customFields).toEqual([]);
       expect(tamperedBody.access).toEqual({
         hasRoomAccess: false,
         isHost: false,
@@ -510,12 +565,17 @@ describe("Rooms API Route Handlers", () => {
       expect(tamperedBody.suggestions).toBeUndefined();
     });
 
-    it("returns items and suggestions directly for unlocked rooms and returns 404 for missing rooms", async () => {
+    it("returns items, suggestions, and full room details directly for unlocked rooms and returns 404 for missing rooms", async () => {
       const missingRes = await getRoomDetail(
         new NextRequest("http://localhost/api/rooms/missing-id"),
         makeRoomParams("missing-id"),
       );
       expect(missingRes.status).toBe(404);
+
+      const customFields = [
+        { id: "ice", label: "冰塊", type: "text", options: [], required: false },
+      ];
+      const orderedGroups = { '["四季春青茶",35,[]]': true };
 
       const createRes = await createRoom(
         makeJsonRequest("http://localhost/api/rooms", "POST", {
@@ -523,9 +583,29 @@ describe("Rooms API Route Handlers", () => {
           orderDate: "2026-12-14",
           restaurantName: "五十嵐",
           paymentMethod: "現金",
+          menuNote: "https://example.com/50lan",
+          customFields,
         }),
       );
       const { room } = await createRes.json();
+
+      await currentRepo.updateRoom(room.roomId, (current) => ({
+        ...current,
+        hostNotes: "甜度冰塊請備註",
+        orderedGroups,
+      }));
+
+      const listRes = await listRooms();
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json();
+      expect(listBody.rooms[0]).toMatchObject({
+        roomId: room.roomId,
+        hasPassword: false,
+        menuNote: "https://example.com/50lan",
+        hostNotes: "甜度冰塊請備註",
+        orderedGroups,
+        customFields,
+      });
 
       const detailRes = await getRoomDetail(
         new NextRequest(`http://localhost/api/rooms/${room.roomId}`),
@@ -535,6 +615,10 @@ describe("Rooms API Route Handlers", () => {
       const detailBody = await detailRes.json();
       expectNoSecretHashes(detailBody);
       expect(detailBody.room.hasPassword).toBe(false);
+      expect(detailBody.room.menuNote).toBe("https://example.com/50lan");
+      expect(detailBody.room.hostNotes).toBe("甜度冰塊請備註");
+      expect(detailBody.room.orderedGroups).toEqual(orderedGroups);
+      expect(detailBody.room.customFields).toEqual(customFields);
       expect(detailBody.access).toEqual({
         hasRoomAccess: true,
         isHost: false,

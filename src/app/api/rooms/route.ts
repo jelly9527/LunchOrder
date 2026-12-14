@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { setAccessCookie } from "@/lib/auth";
 import { generateHostCode, hashSecret } from "@/lib/crypto";
 import {
+  hasRoomPassword,
   parseJsonObject,
   serverErrorResponse,
   toPublicRoom,
@@ -133,7 +134,11 @@ export async function GET(): Promise<NextResponse> {
     const repo = getRepository();
     const activeRooms = await repo.listActiveRooms();
     const rooms = activeRooms.map(({ room, itemCount, participantCount }) =>
-      toPublicRoom(room, { itemCount, participantCount }),
+      toPublicRoom(room, {
+        itemCount,
+        participantCount,
+        redactDetails: hasRoomPassword(room),
+      }),
     );
     return NextResponse.json({ rooms }, { status: 200 });
   } catch (error) {

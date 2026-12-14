@@ -53,6 +53,13 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+function mergeOrderedWithPending(
+  confirmed: Record<string, boolean>,
+  pending: Record<string, boolean>,
+): Record<string, boolean> {
+  return { ...confirmed, ...pending };
+}
+
 export default function OrderSummaryModal({
   isOpen,
   room,
@@ -78,24 +85,31 @@ export default function OrderSummaryModal({
   const latestConfirmedOrderedRef = useRef<Record<string, boolean>>(
     room.orderedGroups ?? {},
   );
-  const inFlightOrderedCountRef = useRef(0);
-  const orderedSaveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const metaSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingTargetSeqRef = useRef<Record<string, number>>({});
+  const pendingOrderedTargetRef = useRef<Record<string, boolean>>({});
+  const isSavingNotesRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notesSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    latestConfirmedOrderedRef.current = room.orderedGroups ?? {};
-    if (inFlightOrderedCountRef.current === 0) {
-      setOrderedMap(room.orderedGroups ?? {});
-    }
+    const confirmed = room.orderedGroups ?? {};
+    latestConfirmedOrderedRef.current = confirmed;
+    setOrderedMap(
+      mergeOrderedWithPending(confirmed, pendingOrderedTargetRef.current),
+    );
   }, [room.orderedGroups]);
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
-      setOrderedMap(room.orderedGroups ?? {});
-      latestConfirmedOrderedRef.current = room.orderedGroups ?? {};
-      setHostNotesInput(room.hostNotes ?? "");
+      const confirmed = room.orderedGroups ?? {};
+      latestConfirmedOrderedRef.current = confirmed;
+      setOrderedMap(
+        mergeOrderedWithPending(confirmed, pendingOrderedTargetRef.current),
+      );
+      if (!isSavingNotesRef.current) {
+        setHostNotesInput(room.hostNotes ?? "");
+      }
       setNotesSavedFeedback(false);
       setCopiedSummary(false);
       setShowPlainTextPreview(false);
@@ -156,6 +170,7 @@ export default function OrderSummaryModal({
     const nextOrdered = !Boolean(orderedMap[groupKey]);
     const nextSeq = (pendingTargetSeqRef.current[groupKey] ?? 0) + 1;
     pendingTargetSeqRef.current[groupKey] = nextSeq;
+    pendingOrderedTargetRef.current[groupKey] = nextOrdered;
 
     setModalError(null);
     setOrderedMap((prev) => ({ ...prev, [groupKey]: nextOrdered }));
@@ -163,9 +178,8 @@ export default function OrderSummaryModal({
       ...prev,
       [groupKey]: (prev[groupKey] ?? 0) + 1,
     }));
-    inFlightOrderedCountRef.current += 1;
 
-    orderedSaveChainRef.current = orderedSaveChainRef.current
+    metaSaveChainRef.current = metaSaveChainRef.current
       .then(async () => {
         const nextPayload = {
           ...latestConfirmedOrderedRef.current,
@@ -206,6 +220,15 @@ export default function OrderSummaryModal({
           }
 
           latestConfirmedOrderedRef.current = payload.room.orderedGroups ?? {};
+          if (pendingTargetSeqRef.current[groupKey] === nextSeq) {
+            delete pendingOrderedTargetRef.current[groupKey];
+          }
+          setOrderedMap(
+            mergeOrderedWithPending(
+              latestConfirmedOrderedRef.current,
+              pendingOrderedTargetRef.current,
+            ),
+          );
           onRoomUpdated(payload.room);
         } catch (err) {
           const message =
@@ -215,19 +238,15 @@ export default function OrderSummaryModal({
           setModalError(message);
 
           if (pendingTargetSeqRef.current[groupKey] === nextSeq) {
-            const confirmedValue = Boolean(
-              latestConfirmedOrderedRef.current[groupKey],
+            delete pendingOrderedTargetRef.current[groupKey];
+            setOrderedMap(
+              mergeOrderedWithPending(
+                latestConfirmedOrderedRef.current,
+                pendingOrderedTargetRef.current,
+              ),
             );
-            setOrderedMap((prev) => ({
-              ...prev,
-              [groupKey]: confirmedValue,
-            }));
           }
         } finally {
-          inFlightOrderedCountRef.current = Math.max(
-            0,
-            inFlightOrderedCountRef.current - 1,
-          );
           setSavingGroupsCount((prev) => {
             const nextCount = Math.max(0, (prev[groupKey] ?? 1) - 1);
             if (nextCount === 0) {
@@ -244,66 +263,87 @@ export default function OrderSummaryModal({
       });
   };
 
-  const handleSaveHostNotes = async () => {
-    if (!isHost || isSavingNotes) return;
+  const handleSaveHostNotes = (): Promise<void> => {
+    if (!isHost || isSavingNotesRef.current) {
+      return Promise.resolve();
+    }
 
+    const notesToSave = hostNotesInput;
+    isSavingNotesRef.current = true;
     setModalError(null);
     setNotesSavedFeedback(false);
     setIsSavingNotes(true);
 
-    try {
-      const response = await fetch(
-        `/api/rooms/${encodeURIComponent(room.roomId)}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            action: "updateMeta",
-            hostNotes: hostNotesInput,
-          }),
-        },
-      );
+    const runSave = metaSaveChainRef.current
+      .then(async () => {
+        try {
+          const response = await fetch(
+            `/api/rooms/${encodeURIComponent(room.roomId)}`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                action: "updateMeta",
+                hostNotes: notesToSave,
+              }),
+            },
+          );
 
-      let payload: { room?: RoomPublic; error?: string } | null = null;
-      try {
-        payload = (await response.json()) as {
-          room?: RoomPublic;
-          error?: string;
-        };
-      } catch {
-        payload = null;
-      }
+          let payload: { room?: RoomPublic; error?: string } | null = null;
+          try {
+            payload = (await response.json()) as {
+              room?: RoomPublic;
+              error?: string;
+            };
+          } catch {
+            payload = null;
+          }
 
-      if (!response.ok || !payload?.room) {
-        setModalError(
-          typeof payload?.error === "string" && payload.error.trim()
-            ? payload.error.trim()
-            : "儲存團主備註失敗，請稍後再試。",
-        );
-        return;
-      }
+          if (!response.ok || !payload?.room) {
+            setModalError(
+              typeof payload?.error === "string" && payload.error.trim()
+                ? payload.error.trim()
+                : "儲存團主備註失敗，請稍後再試。",
+            );
+            return;
+          }
 
-      onRoomUpdated(payload.room);
-      setHostNotesInput(payload.room.hostNotes ?? "");
-      setNotesSavedFeedback(true);
+          latestConfirmedOrderedRef.current = payload.room.orderedGroups ?? {};
+          setOrderedMap(
+            mergeOrderedWithPending(
+              latestConfirmedOrderedRef.current,
+              pendingOrderedTargetRef.current,
+            ),
+          );
+          onRoomUpdated(payload.room);
+          setHostNotesInput(payload.room.hostNotes ?? "");
+          setNotesSavedFeedback(true);
 
-      if (notesSavedTimerRef.current) {
-        clearTimeout(notesSavedTimerRef.current);
-      }
-      notesSavedTimerRef.current = setTimeout(() => {
-        setNotesSavedFeedback(false);
-      }, 2500);
-    } catch (err) {
-      setModalError(
-        err instanceof Error && err.message.trim()
-          ? err.message.trim()
-          : "連線失敗，無法儲存團主備註。",
-      );
-    } finally {
-      setIsSavingNotes(false);
-    }
+          if (notesSavedTimerRef.current) {
+            clearTimeout(notesSavedTimerRef.current);
+          }
+          notesSavedTimerRef.current = setTimeout(() => {
+            setNotesSavedFeedback(false);
+          }, 2500);
+        } catch (err) {
+          setModalError(
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : "連線失敗，無法儲存團主備註。",
+          );
+        } finally {
+          isSavingNotesRef.current = false;
+          setIsSavingNotes(false);
+        }
+      })
+      .catch(() => {
+        // Handled inside try/catch above
+      });
+
+    metaSaveChainRef.current = runSave;
+    return runSave;
   };
 
   const handleCopySummary = async () => {
