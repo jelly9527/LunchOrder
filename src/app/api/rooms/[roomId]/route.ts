@@ -170,6 +170,20 @@ export async function PATCH(
           };
         }
 
+        if (body.action === "reopen") {
+          if (current.status === "open") {
+            return { ok: true, updated: current, skipWrite: true };
+          }
+          return {
+            ok: true,
+            updated: {
+              ...current,
+              status: "open",
+              closedAt: "",
+            },
+          };
+        }
+
         if (body.action === "updateMeta") {
           return {
             ok: true,

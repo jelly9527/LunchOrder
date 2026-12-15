@@ -32,6 +32,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
+  Unlock,
   User,
   Users,
   UtensilsCrossed,
@@ -1247,14 +1248,16 @@ export default function RoomClient({ roomId }: { roomId: string }) {
     }
   };
 
-  const handleRequestCloseRoom = () => {
+  const openRoomStatusConfirm = (mode: "close" | "reopen") => {
     if (!room) return;
+    const isClose = mode === "close";
     setConfirmError(null);
     setConfirmState({
-      title: "確定要結團嗎？",
-      description:
-        "結團後，一般跟團者將無法再新增、修改或刪除品項（但仍可勾選已付款）；團主仍可代為修改餐點並開啟訂單統計彙總。",
-      confirmLabel: "確認結團",
+      title: isClose ? "確定要結團嗎？" : "確定要恢復開團嗎？",
+      description: isClose
+        ? "結團後，一般跟團者將無法再新增、修改或刪除品項（但仍可勾選已付款）；團主仍可代為修改餐點並開啟訂單統計彙總。"
+        : "恢復開團後，一般跟團者將可再次新增、修改或刪除自己的餐點（已點餐點與團主備註都會保留）。",
+      confirmLabel: isClose ? "確認結團" : "確認恢復開團",
       tone: "amber",
       onConfirm: async () => {
         setConfirmError(null);
@@ -1265,7 +1268,7 @@ export default function RoomClient({ roomId }: { roomId: string }) {
             {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "close" }),
+              body: JSON.stringify({ action: mode }),
             },
           );
 
@@ -1283,7 +1286,9 @@ export default function RoomClient({ roomId }: { roomId: string }) {
             setConfirmError(
               typeof payload?.error === "string" && payload.error.trim()
                 ? payload.error.trim()
-                : "結團失敗，請稍後再試。",
+                : isClose
+                  ? "結團失敗，請稍後再試。"
+                  : "恢復開團失敗，請稍後再試。",
             );
             return;
           }
@@ -1293,13 +1298,17 @@ export default function RoomClient({ roomId }: { roomId: string }) {
           setConfirmError(null);
           showTransientBanner(
             "success",
-            "已結團！您現在可點擊「顯示訂單統計」查看彙總明細。",
+            isClose
+              ? "已結團！您現在可點擊「顯示訂單統計」查看彙總明細。"
+              : "已恢復開團！團員現在可以繼續點餐或修改品項。",
           );
         } catch (err) {
           setConfirmError(
             err instanceof Error && err.message.trim()
               ? err.message.trim()
-              : "連線失敗，無法結團。",
+              : isClose
+                ? "連線失敗，無法結團。"
+                : "連線失敗，無法恢復開團。",
           );
         } finally {
           setIsConfirmBusy(false);
@@ -1307,6 +1316,9 @@ export default function RoomClient({ roomId }: { roomId: string }) {
       },
     });
   };
+
+  const handleRequestCloseRoom = () => openRoomStatusConfirm("close");
+  const handleRequestReopenRoom = () => openRoomStatusConfirm("reopen");
 
   const handleRequestArchiveRoom = () => {
     if (!room) return;
@@ -1853,6 +1865,15 @@ export default function RoomClient({ roomId }: { roomId: string }) {
                           >
                             <ClipboardList className="h-4 w-4" />
                             <span>顯示訂單統計</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleRequestReopenRoom}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 sm:text-sm"
+                          >
+                            <Unlock className="h-4 w-4" />
+                            <span>恢復開團</span>
                           </button>
 
                           <button

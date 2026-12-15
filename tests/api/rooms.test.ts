@@ -779,6 +779,49 @@ describe("Rooms API Route Handlers", () => {
       expect(secondCloseRes.status).toBe(200);
       const secondClosedBody = await secondCloseRes.json();
       expect(secondClosedBody.room.closedAt).toBe(closedBody.room.closedAt);
+
+      // Non-host cannot reopen
+      const nonHostReopenRes = await patchRoom(
+        makeJsonRequest(
+          `http://localhost/api/rooms/${roomId}`,
+          "PATCH",
+          { action: "reopen" },
+        ),
+        makeRoomParams(roomId),
+      );
+      expect(nonHostReopenRes.status).toBe(403);
+
+      // Host can reopen a closed room, clearing closedAt while preserving notes and orderedGroups
+      const reopenRes = await patchRoom(
+        makeJsonRequest(
+          `http://localhost/api/rooms/${roomId}`,
+          "PATCH",
+          { action: "reopen" },
+          cookieHeader,
+        ),
+        makeRoomParams(roomId),
+      );
+      expect(reopenRes.status).toBe(200);
+      const reopenedBody = await reopenRes.json();
+      expectNoSecretHashes(reopenedBody);
+      expect(reopenedBody.room.status).toBe("open");
+      expect(reopenedBody.room.closedAt).toBe("");
+      expect(reopenedBody.room.hostNotes).toBe("12:15 一樓大廳取餐");
+      expect(reopenedBody.room.orderedGroups).toEqual(orderedGroups);
+
+      // Idempotent reopen on already-open room
+      const secondReopenRes = await patchRoom(
+        makeJsonRequest(
+          `http://localhost/api/rooms/${roomId}`,
+          "PATCH",
+          { action: "reopen" },
+          cookieHeader,
+        ),
+        makeRoomParams(roomId),
+      );
+      expect(secondReopenRes.status).toBe(200);
+      const secondReopenBody = await secondReopenRes.json();
+      expect(secondReopenBody.room.status).toBe("open");
     });
   });
 
