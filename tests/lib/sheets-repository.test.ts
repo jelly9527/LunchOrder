@@ -19,6 +19,7 @@ class FakeSheetsAdapter implements SheetsAdapter {
   public getSheetTitlesCalls = 0;
   public createSheetsCalls = 0;
   public getValuesCalls = 0;
+  public batchGetValuesCalls = 0;
   public appendValuesCalls = 0;
   public updateValuesCalls = 0;
   public deleteRowCalls = 0;
@@ -89,8 +90,7 @@ class FakeSheetsAdapter implements SheetsAdapter {
     }
   }
 
-  async getValues(range: string): Promise<string[][]> {
-    this.getValuesCalls += 1;
+  private readRangeRows(range: string): string[][] {
     const { title, startRow, endRow } = this.parseRange(range);
     const rows = this.sheets.get(title);
     if (!rows) {
@@ -103,6 +103,20 @@ class FakeSheetsAdapter implements SheetsAdapter {
         : rows;
 
     return sliced.map((row) => this.trimTrailingEmptyCells(row));
+  }
+
+  async getValues(range: string): Promise<string[][]> {
+    this.getValuesCalls += 1;
+    return this.readRangeRows(range);
+  }
+
+  async batchGetValues(ranges: string[]): Promise<Record<string, string[][]>> {
+    this.batchGetValuesCalls += 1;
+    const out: Record<string, string[][]> = {};
+    for (const range of ranges) {
+      out[range] = this.readRangeRows(range);
+    }
+    return out;
   }
 
   async appendValues(range: string, values: string[][]): Promise<void> {
@@ -666,8 +680,67 @@ describe("createGoogleSheetsAdapter & private key normalization", () => {
     expect(typeof adapter.getSheetTitles).toBe("function");
     expect(typeof adapter.createSheets).toBe("function");
     expect(typeof adapter.getValues).toBe("function");
+    expect(typeof adapter.batchGetValues).toBe("function");
     expect(typeof adapter.appendValues).toBe("function");
     expect(typeof adapter.updateValues).toBe("function");
     expect(typeof adapter.deleteRow).toBe("function");
+  });
+});
+
+describe("batchGetValues & single-round-trip operations", () => {
+  it("batches header checks during ensureInitialized and reads room bundles in one batchGet", async () => {
+    const adapter = new FakeSheetsAdapter();
+    adapter.seedSheet(SHEET_TABS.ROOMS, [ROOM_HEADERS]);
+    adapter.seedSheet(SHEET_TABS.ORDER_ITEMS, [ORDER_ITEM_HEADERS]);
+    adapter.seedSheet(SHEET_TABS.MENU_CATALOG, [MENU_CATALOG_HEADERS]);
+
+    const repo = new LunchOrderRepository(adapter);
+    await repo.createRoom(makeRoom({ roomId: "room-fast", restaurantName: "八方雲集" }));
+    await repo.addOrderItem(
+      makeOrderItem({ itemId: "item-fast", roomId: "room-fast", itemName: "鍋貼", unitPrice: 65 }),
+      "八方雲集",
+    );
+
+    adapter.getValuesCalls = 0;
+    adapter.batchGetValuesCalls = 0;
+
+    const active = await repo.listActiveRooms();
+    expect(active).toHaveLength(1);
+    expect(adapter.getValuesCalls).toBe(0);
+    expect(adapter.batchGetValuesCalls).toBe(1);
+
+    adapter.batchGetValuesCalls = 0;
+    const bundle = await repo.getRoomBundle("room-fast", () => true);
+    expect(bundle?.items).toHaveLength(1);
+    expect(bundle?.catalogItems).toHaveLength(1);
+    expect(adapter.getValuesCalls).toBe(0);
+    expect(adapter.batchGetValuesCalls).toBe(1);
+  });
+
+  it("checks room authorization before item existence in mutateOrderItemWithRoom and deleteOrderItemWithRoom", async () => {
+    const adapter = new FakeSheetsAdapter();
+    const repo = new LunchOrderRepository(adapter);
+    await repo.createRoom(makeRoom({ roomId: "room-1" }));
+
+    adapter.getValuesCalls = 0;
+    adapter.batchGetValuesCalls = 0;
+
+    const rejected = await repo.mutateOrderItemWithRoom(
+      "room-1",
+      "missing-item",
+      () => ({ ok: false, failure: 403 }),
+      (_room, current) => ({ ok: true, updated: current }),
+    );
+    expect(rejected).toEqual({ status: "rejected", failure: 403 });
+    expect(adapter.getValuesCalls).toBe(0);
+    expect(adapter.batchGetValuesCalls).toBe(1);
+
+    const deletedMissing = await repo.deleteOrderItemWithRoom(
+      "room-1",
+      "missing-item",
+      () => ({ ok: true }),
+      () => ({ ok: true }),
+    );
+    expect(deletedMissing).toEqual({ status: "not_found", reason: "item" });
   });
 });

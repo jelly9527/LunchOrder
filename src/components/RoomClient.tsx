@@ -39,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import OrderSummaryModal from "@/components/OrderSummaryModal";
+import { normalizeLookupKey } from "@/lib/catalog";
 import type {
   CustomFieldDef,
   ItemSuggestion,
@@ -976,13 +977,44 @@ export default function RoomClient({ roomId }: { roomId: string }) {
         return;
       }
 
+      const savedItem = payload.item;
+      setItems((prev) =>
+        isEdit
+          ? prev.map((existing) =>
+              existing.itemId === savedItem.itemId ? savedItem : existing,
+            )
+          : [...prev, savedItem],
+      );
+      setSuggestions((prev) => {
+        const key = `${normalizeLookupKey(savedItem.itemName)}\0${savedItem.unitPrice}`;
+        const existingIndex = prev.findIndex(
+          (entry) =>
+            `${normalizeLookupKey(entry.itemName)}\0${entry.unitPrice}` === key,
+        );
+        if (existingIndex === -1) {
+          return [
+            {
+              itemName: savedItem.itemName,
+              unitPrice: savedItem.unitPrice,
+              source: "current",
+            },
+            ...prev,
+          ];
+        }
+        if (prev[existingIndex].source === "current") {
+          return prev;
+        }
+        return prev.map((entry, idx) =>
+          idx === existingIndex ? { ...entry, source: "current" } : entry,
+        );
+      });
+
       resetOrderForm(normalizedNickname);
-      await loadRoom("refresh");
       showTransientBanner(
         "success",
         isEdit
-          ? `已更新「${payload.item.itemName}」`
-          : `已新增「${payload.item.itemName}」`,
+          ? `已更新「${savedItem.itemName}」`
+          : `已新增「${savedItem.itemName}」`,
       );
     } catch (err) {
       setItemFormError(
@@ -1036,9 +1068,11 @@ export default function RoomClient({ roomId }: { roomId: string }) {
           if (editingItem?.itemId === item.itemId) {
             resetOrderForm();
           }
+          setItems((prev) =>
+            prev.filter((existing) => existing.itemId !== item.itemId),
+          );
           setConfirmState(null);
           setConfirmError(null);
-          await loadRoom("refresh");
           showTransientBanner("success", `已刪除「${item.itemName}」`);
         } catch (err) {
           setConfirmError(
@@ -1061,17 +1095,27 @@ export default function RoomClient({ roomId }: { roomId: string }) {
     const pendingKey = `${item.itemId}:${keySuffix}`;
     if (pendingPaymentKeys[pendingKey]) return;
 
+    const previousValue = item[field];
+    const nextValue = !previousValue;
+
     setPendingPaymentKeys((prev) => ({ ...prev, [pendingKey]: true }));
+    setItems((prev) =>
+      prev.map((existing) =>
+        existing.itemId === item.itemId
+          ? { ...existing, [field]: nextValue }
+          : existing,
+      ),
+    );
 
     try {
       const bodyPayload =
         field === "paidByJoiner"
           ? {
               actorNickname: normalizedNickname,
-              paidByJoiner: !item.paidByJoiner,
+              paidByJoiner: nextValue,
             }
           : {
-              confirmedByHost: !item.confirmedByHost,
+              confirmedByHost: nextValue,
             };
 
       const response = await fetch(
@@ -1094,6 +1138,13 @@ export default function RoomClient({ roomId }: { roomId: string }) {
       }
 
       if (!response.ok || !payload?.item) {
+        setItems((prev) =>
+          prev.map((existing) =>
+            existing.itemId === item.itemId
+              ? { ...existing, [field]: previousValue }
+              : existing,
+          ),
+        );
         showTransientBanner(
           "error",
           typeof payload?.error === "string" && payload.error.trim()
@@ -1110,6 +1161,13 @@ export default function RoomClient({ roomId }: { roomId: string }) {
         ),
       );
     } catch (err) {
+      setItems((prev) =>
+        prev.map((existing) =>
+          existing.itemId === item.itemId
+            ? { ...existing, [field]: previousValue }
+            : existing,
+        ),
+      );
       showTransientBanner(
         "error",
         err instanceof Error && err.message.trim()

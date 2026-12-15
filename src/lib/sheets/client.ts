@@ -11,6 +11,7 @@ export interface SheetsAdapter {
   getSheetTitles(): Promise<string[]>;
   createSheets(titles: string[]): Promise<void>;
   getValues(range: string): Promise<string[][]>;
+  batchGetValues?(ranges: string[]): Promise<Record<string, string[][]>>;
   appendValues(range: string, values: string[][]): Promise<void>;
   updateValues(range: string, values: string[][]): Promise<void>;
   deleteRow(sheetTitle: string, rowNumber: number): Promise<void>;
@@ -43,22 +44,37 @@ export function createGoogleSheetsAdapter(): SheetsAdapter {
     scopes: ["https://www.googleapis.com/auth/spreadsheets"],
   });
   const sheets = google.sheets({ version: "v4", auth });
+  const sheetIdCache = new Map<string, number>();
+
+  const normalizeRows = (values?: unknown[][] | null): string[][] =>
+    (values ?? []).map((row) =>
+      row.map((cell) => (cell == null ? "" : String(cell))),
+    );
 
   return {
     async getSheetTitles(): Promise<string[]> {
       const response = await sheets.spreadsheets.get({
         spreadsheetId,
-        fields: "sheets.properties(title)",
+        fields: "sheets.properties(sheetId,title)",
       });
-      return (response.data.sheets ?? [])
-        .map((sheet) => sheet.properties?.title)
-        .filter((title): title is string => Boolean(title));
+      const titles: string[] = [];
+      for (const sheet of response.data.sheets ?? []) {
+        const title = sheet.properties?.title;
+        const sheetId = sheet.properties?.sheetId;
+        if (title) {
+          titles.push(title);
+          if (sheetId !== undefined && sheetId !== null) {
+            sheetIdCache.set(title, sheetId);
+          }
+        }
+      }
+      return titles;
     },
 
     async createSheets(titles: string[]): Promise<void> {
       if (titles.length === 0) return;
 
-      await sheets.spreadsheets.batchUpdate({
+      const response = await sheets.spreadsheets.batchUpdate({
         spreadsheetId,
         requestBody: {
           requests: titles.map((title) => ({
@@ -68,6 +84,12 @@ export function createGoogleSheetsAdapter(): SheetsAdapter {
           })),
         },
       });
+      for (const reply of response.data.replies ?? []) {
+        const props = reply.addSheet?.properties;
+        if (props?.title && props.sheetId !== undefined && props.sheetId !== null) {
+          sheetIdCache.set(props.title, props.sheetId);
+        }
+      }
     },
 
     async getValues(range: string): Promise<string[][]> {
@@ -75,9 +97,22 @@ export function createGoogleSheetsAdapter(): SheetsAdapter {
         spreadsheetId,
         range,
       });
-      return (response.data.values ?? []).map((row) =>
-        row.map((cell) => (cell == null ? "" : String(cell))),
-      );
+      return normalizeRows(response.data.values);
+    },
+
+    async batchGetValues(ranges: string[]): Promise<Record<string, string[][]>> {
+      const result: Record<string, string[][]> = {};
+      if (ranges.length === 0) return result;
+
+      const response = await sheets.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges,
+      });
+      const valueRanges = response.data.valueRanges ?? [];
+      for (let index = 0; index < ranges.length; index += 1) {
+        result[ranges[index]] = normalizeRows(valueRanges[index]?.values);
+      }
+      return result;
     },
 
     async appendValues(range: string, values: string[][]): Promise<void> {
@@ -108,35 +143,48 @@ export function createGoogleSheetsAdapter(): SheetsAdapter {
         throw new Error(`無效的試算表列號：${rowNumber}`);
       }
 
-      const meta = await sheets.spreadsheets.get({
-        spreadsheetId,
-        fields: "sheets.properties(sheetId,title)",
-      });
-      const target = (meta.data.sheets ?? []).find(
-        (sheet) => sheet.properties?.title === sheetTitle,
-      );
-      const sheetId = target?.properties?.sheetId;
-      if (sheetId === undefined || sheetId === null) {
+      let sheetId = sheetIdCache.get(sheetTitle);
+      if (sheetId === undefined) {
+        const meta = await sheets.spreadsheets.get({
+          spreadsheetId,
+          fields: "sheets.properties(sheetId,title)",
+        });
+        for (const sheet of meta.data.sheets ?? []) {
+          const title = sheet.properties?.title;
+          const id = sheet.properties?.sheetId;
+          if (title && id !== undefined && id !== null) {
+            sheetIdCache.set(title, id);
+          }
+        }
+        sheetId = sheetIdCache.get(sheetTitle);
+      }
+
+      if (sheetId === undefined) {
         throw new Error(`找不到試算表分頁：${sheetTitle}`);
       }
 
-      await sheets.spreadsheets.batchUpdate({
-        spreadsheetId,
-        requestBody: {
-          requests: [
-            {
-              deleteDimension: {
-                range: {
-                  sheetId,
-                  dimension: "ROWS",
-                  startIndex: rowNumber - 1,
-                  endIndex: rowNumber,
+      try {
+        await sheets.spreadsheets.batchUpdate({
+          spreadsheetId,
+          requestBody: {
+            requests: [
+              {
+                deleteDimension: {
+                  range: {
+                    sheetId,
+                    dimension: "ROWS",
+                    startIndex: rowNumber - 1,
+                    endIndex: rowNumber,
+                  },
                 },
               },
-            },
-          ],
-        },
-      });
+            ],
+          },
+        });
+      } catch (err) {
+        sheetIdCache.delete(sheetTitle);
+        throw err;
+      }
     },
   };
 }

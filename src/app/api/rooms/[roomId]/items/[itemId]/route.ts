@@ -7,78 +7,18 @@ import {
   validateUnitPrice,
 } from "@/lib/item-validation";
 import {
-  findActiveRoomOrNotFound,
   hasRoomPassword,
   parseJsonObject,
   serverErrorResponse,
 } from "@/lib/rooms-dto";
-import {
-  getRepository,
-  type LunchOrderRepository,
-} from "@/lib/sheets/repository";
-import type { OrderItemRecord, RoomRecord } from "@/lib/types";
+import { getRepository } from "@/lib/sheets/repository";
+import type { OrderItemRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 type RouteContext = {
   params: Promise<{ roomId: string; itemId: string }>;
 };
-
-async function resolveAccessibleItem(
-  request: NextRequest,
-  context: RouteContext,
-): Promise<
-  | {
-      ok: true;
-      repo: LunchOrderRepository;
-      room: RoomRecord;
-      existing: OrderItemRecord;
-      isHost: boolean;
-    }
-  | { ok: false; response: NextResponse }
-> {
-  const { roomId, itemId } = await context.params;
-  const repo = getRepository();
-  const roomResult = await findActiveRoomOrNotFound(repo, roomId);
-  if (!roomResult.ok) {
-    return { ok: false, response: roomResult.response };
-  }
-
-  const { room } = roomResult;
-  const access = hasRoomOrHostAccess(
-    request,
-    room.roomId,
-    hasRoomPassword(room),
-  );
-  if (!access.hasRoomAccess) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "需要房間密碼驗證才能操作餐點" },
-        { status: 403 },
-      ),
-    };
-  }
-
-  const existing = await repo.getOrderItemById(room.roomId, itemId);
-  if (!existing) {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "找不到此餐點項目" },
-        { status: 404 },
-      ),
-    };
-  }
-
-  return {
-    ok: true,
-    repo,
-    room,
-    existing,
-    isHost: access.isHost,
-  };
-}
 
 function isOwnerActor(
   actorNickname: string,
@@ -135,12 +75,7 @@ export async function PATCH(
   context: RouteContext,
 ): Promise<NextResponse> {
   try {
-    const resolved = await resolveAccessibleItem(request, context);
-    if (!resolved.ok) {
-      return resolved.response;
-    }
-    const { repo, room, existing, isHost } = resolved;
-
+    const { roomId, itemId } = await context.params;
     const parsedBody = await parseJsonObject(request);
     if (!parsedBody.ok) {
       return parsedBody.response;
@@ -170,148 +105,237 @@ export async function PATCH(
 
     const actorNickname =
       typeof body.actorNickname === "string" ? body.actorNickname.trim() : "";
-    const isOwner = isOwnerActor(actorNickname, existing);
 
-    if (hasDetailChanges && !(isHost || (room.status === "open" && isOwner))) {
+    const repo = getRepository();
+    const now = new Date().toISOString();
+
+    const result = await repo.mutateOrderItemWithRoom<NextResponse>(
+      roomId,
+      itemId,
+      (room) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          room.roomId,
+          hasRoomPassword(room),
+        );
+        if (!access.hasRoomAccess) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "需要房間密碼驗證才能操作餐點" },
+              { status: 403 },
+            ),
+          };
+        }
+        return { ok: true };
+      },
+      (room, existing) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          room.roomId,
+          hasRoomPassword(room),
+        );
+        const isHost = access.isHost;
+        const isOwner = isOwnerActor(actorNickname, existing);
+
+        if (
+          hasDetailChanges &&
+          !(isHost || (room.status === "open" && isOwner))
+        ) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              {
+                error:
+                  room.status !== "open"
+                    ? "已結團，僅團主可編輯餐點內容"
+                    : "僅點餐本人或團主可編輯此餐點",
+              },
+              { status: 403 },
+            ),
+          };
+        }
+
+        if (hasPaidByJoiner && !(isHost || isOwner)) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "僅點餐本人或團主可更新付款狀態" },
+              { status: 403 },
+            ),
+          };
+        }
+
+        if (hasConfirmedByHost && !isHost) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "僅團主可確認收款狀態" },
+              { status: 403 },
+            ),
+          };
+        }
+
+        let nextNickname: string | undefined;
+        if (hasNickname) {
+          const validated = validateRequiredText(
+            body.nickname,
+            "請填寫訂餐暱稱",
+          );
+          if (!validated.ok) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: validated.error },
+                { status: 400 },
+              ),
+            };
+          }
+          nextNickname = validated.value;
+        }
+
+        let nextItemName: string | undefined;
+        if (hasItemName) {
+          const validated = validateRequiredText(
+            body.itemName,
+            "請填寫餐點名稱",
+          );
+          if (!validated.ok) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: validated.error },
+                { status: 400 },
+              ),
+            };
+          }
+          nextItemName = validated.value;
+        }
+
+        let nextUnitPrice: number | undefined;
+        if (hasUnitPrice) {
+          const validated = validateUnitPrice(body.unitPrice);
+          if (!validated.ok) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: validated.error },
+                { status: 400 },
+              ),
+            };
+          }
+          nextUnitPrice = validated.value;
+        }
+
+        let nextQuantity: number | undefined;
+        if (hasQuantity) {
+          const validated = validateQuantity(body.quantity);
+          if (!validated.ok) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: validated.error },
+                { status: 400 },
+              ),
+            };
+          }
+          nextQuantity = validated.value;
+        }
+
+        let nextCustom:
+          | { values: Record<string, string>; readable: string }
+          | undefined;
+        if (hasCustomValues) {
+          const validated = validateCustomValuesInput(
+            room.customFields,
+            body.customValues,
+            false,
+          );
+          if (!validated.ok) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: validated.error },
+                { status: 400 },
+              ),
+            };
+          }
+          nextCustom = {
+            values: validated.values,
+            readable: validated.readable,
+          };
+        }
+
+        let nextPaidByJoiner: boolean | undefined;
+        if (hasPaidByJoiner) {
+          if (typeof body.paidByJoiner !== "boolean") {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: "付款狀態須為布林值" },
+                { status: 400 },
+              ),
+            };
+          }
+          nextPaidByJoiner = body.paidByJoiner;
+        }
+
+        let nextConfirmedByHost: boolean | undefined;
+        if (hasConfirmedByHost) {
+          if (typeof body.confirmedByHost !== "boolean") {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: "確認收款狀態須為布林值" },
+                { status: 400 },
+              ),
+            };
+          }
+          nextConfirmedByHost = body.confirmedByHost;
+        }
+
+        return {
+          ok: true,
+          updated: {
+            ...existing,
+            ...(nextNickname !== undefined ? { nickname: nextNickname } : {}),
+            ...(nextItemName !== undefined ? { itemName: nextItemName } : {}),
+            ...(nextUnitPrice !== undefined
+              ? { unitPrice: nextUnitPrice }
+              : {}),
+            ...(nextQuantity !== undefined ? { quantity: nextQuantity } : {}),
+            ...(nextCustom !== undefined
+              ? {
+                  customValues: nextCustom.values,
+                  customValuesReadable: nextCustom.readable,
+                }
+              : {}),
+            ...(nextPaidByJoiner !== undefined
+              ? { paidByJoiner: nextPaidByJoiner }
+              : {}),
+            ...(nextConfirmedByHost !== undefined
+              ? { confirmedByHost: nextConfirmedByHost }
+              : {}),
+            updatedAt: now,
+          },
+        };
+      },
+    );
+
+    if (result.status === "not_found") {
       return NextResponse.json(
         {
           error:
-            room.status !== "open"
-              ? "已結團，僅團主可編輯餐點內容"
-              : "僅點餐本人或團主可編輯此餐點",
+            result.reason === "room" ? "找不到此開團房間" : "找不到此餐點項目",
         },
-        { status: 403 },
-      );
-    }
-
-    if (hasPaidByJoiner && !(isHost || isOwner)) {
-      return NextResponse.json(
-        { error: "僅點餐本人或團主可更新付款狀態" },
-        { status: 403 },
-      );
-    }
-
-    if (hasConfirmedByHost && !isHost) {
-      return NextResponse.json(
-        { error: "僅團主可確認收款狀態" },
-        { status: 403 },
-      );
-    }
-
-    let nextNickname: string | undefined;
-    if (hasNickname) {
-      const validated = validateRequiredText(
-        body.nickname,
-        "請填寫訂餐暱稱",
-      );
-      if (!validated.ok) {
-        return NextResponse.json({ error: validated.error }, { status: 400 });
-      }
-      nextNickname = validated.value;
-    }
-
-    let nextItemName: string | undefined;
-    if (hasItemName) {
-      const validated = validateRequiredText(
-        body.itemName,
-        "請填寫餐點名稱",
-      );
-      if (!validated.ok) {
-        return NextResponse.json({ error: validated.error }, { status: 400 });
-      }
-      nextItemName = validated.value;
-    }
-
-    let nextUnitPrice: number | undefined;
-    if (hasUnitPrice) {
-      const validated = validateUnitPrice(body.unitPrice);
-      if (!validated.ok) {
-        return NextResponse.json({ error: validated.error }, { status: 400 });
-      }
-      nextUnitPrice = validated.value;
-    }
-
-    let nextQuantity: number | undefined;
-    if (hasQuantity) {
-      const validated = validateQuantity(body.quantity);
-      if (!validated.ok) {
-        return NextResponse.json({ error: validated.error }, { status: 400 });
-      }
-      nextQuantity = validated.value;
-    }
-
-    let nextCustom:
-      | { values: Record<string, string>; readable: string }
-      | undefined;
-    if (hasCustomValues) {
-      const validated = validateCustomValuesInput(
-        room.customFields,
-        body.customValues,
-        false,
-      );
-      if (!validated.ok) {
-        return NextResponse.json({ error: validated.error }, { status: 400 });
-      }
-      nextCustom = { values: validated.values, readable: validated.readable };
-    }
-
-    let nextPaidByJoiner: boolean | undefined;
-    if (hasPaidByJoiner) {
-      if (typeof body.paidByJoiner !== "boolean") {
-        return NextResponse.json(
-          { error: "付款狀態須為布林值" },
-          { status: 400 },
-        );
-      }
-      nextPaidByJoiner = body.paidByJoiner;
-    }
-
-    let nextConfirmedByHost: boolean | undefined;
-    if (hasConfirmedByHost) {
-      if (typeof body.confirmedByHost !== "boolean") {
-        return NextResponse.json(
-          { error: "確認收款狀態須為布林值" },
-          { status: 400 },
-        );
-      }
-      nextConfirmedByHost = body.confirmedByHost;
-    }
-
-    const now = new Date().toISOString();
-    const updated = await repo.updateOrderItem(
-      room.roomId,
-      existing.itemId,
-      room.restaurantName,
-      (current) => ({
-        ...current,
-        ...(nextNickname !== undefined ? { nickname: nextNickname } : {}),
-        ...(nextItemName !== undefined ? { itemName: nextItemName } : {}),
-        ...(nextUnitPrice !== undefined ? { unitPrice: nextUnitPrice } : {}),
-        ...(nextQuantity !== undefined ? { quantity: nextQuantity } : {}),
-        ...(nextCustom !== undefined
-          ? {
-              customValues: nextCustom.values,
-              customValuesReadable: nextCustom.readable,
-            }
-          : {}),
-        ...(nextPaidByJoiner !== undefined
-          ? { paidByJoiner: nextPaidByJoiner }
-          : {}),
-        ...(nextConfirmedByHost !== undefined
-          ? { confirmedByHost: nextConfirmedByHost }
-          : {}),
-        updatedAt: now,
-      }),
-    );
-
-    if (!updated) {
-      return NextResponse.json(
-        { error: "找不到此餐點項目" },
         { status: 404 },
       );
     }
+    if (result.status === "rejected") {
+      return result.failure;
+    }
 
-    return NextResponse.json({ item: updated }, { status: 200 });
+    return NextResponse.json({ item: result.item }, { status: 200 });
   } catch (error) {
     return serverErrorResponse(error, "更新餐點失敗");
   }
@@ -322,45 +346,78 @@ export async function DELETE(
   context: RouteContext,
 ): Promise<NextResponse> {
   try {
-    const resolved = await resolveAccessibleItem(request, context);
-    if (!resolved.ok) {
-      return resolved.response;
-    }
-    const { repo, room, existing, isHost } = resolved;
-
-    if (!isHost) {
-      if (room.status !== "open") {
-        return NextResponse.json(
-          { error: "已結團，僅團主可刪除餐點" },
-          { status: 403 },
-        );
-      }
-
-      const actorResult = await readDeleteActorNickname(request);
-      if (!actorResult.ok) {
-        return actorResult.response;
-      }
-
-      if (!isOwnerActor(actorResult.value, existing)) {
-        return NextResponse.json(
-          { error: "僅點餐本人或團主可刪除此餐點" },
-          { status: 403 },
-        );
-      }
+    const { roomId, itemId } = await context.params;
+    const actorResult = await readDeleteActorNickname(request);
+    if (!actorResult.ok) {
+      return actorResult.response;
     }
 
-    const deleted = await repo.deleteOrderItem(room.roomId, existing.itemId);
-    if (!deleted) {
+    const repo = getRepository();
+    const result = await repo.deleteOrderItemWithRoom<NextResponse>(
+      roomId,
+      itemId,
+      (room) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          room.roomId,
+          hasRoomPassword(room),
+        );
+        if (!access.hasRoomAccess) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "需要房間密碼驗證才能操作餐點" },
+              { status: 403 },
+            ),
+          };
+        }
+        return { ok: true };
+      },
+      (room, existing) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          room.roomId,
+          hasRoomPassword(room),
+        );
+        if (access.isHost) {
+          return { ok: true };
+        }
+        if (room.status !== "open") {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "已結團，僅團主可刪除餐點" },
+              { status: 403 },
+            ),
+          };
+        }
+        if (!isOwnerActor(actorResult.value, existing)) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "僅點餐本人或團主可刪除此餐點" },
+              { status: 403 },
+            ),
+          };
+        }
+        return { ok: true };
+      },
+    );
+
+    if (result.status === "not_found") {
       return NextResponse.json(
-        { error: "找不到此餐點項目" },
+        {
+          error:
+            result.reason === "room" ? "找不到此開團房間" : "找不到此餐點項目",
+        },
         { status: 404 },
       );
     }
+    if (result.status === "rejected") {
+      return result.failure;
+    }
 
-    return NextResponse.json(
-      { ok: true, itemId: existing.itemId },
-      { status: 200 },
-    );
+    return NextResponse.json({ ok: true, itemId }, { status: 200 });
   } catch (error) {
     return serverErrorResponse(error, "刪除餐點失敗");
   }

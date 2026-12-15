@@ -317,6 +317,21 @@ export function parseMenuCatalogRow(row: string[]): MenuCatalogItem {
   };
 }
 
+export async function readBatchRanges(
+  adapter: SheetsAdapter,
+  ranges: string[],
+): Promise<Record<string, string[][]>> {
+  if (ranges.length === 0) return {};
+  if (adapter.batchGetValues) {
+    return adapter.batchGetValues(ranges);
+  }
+
+  const entries = await Promise.all(
+    ranges.map(async (range) => [range, await adapter.getValues(range)] as const),
+  );
+  return Object.fromEntries(entries);
+}
+
 /**
  * Ensures all required sheet tabs (`Rooms`, `OrderItems`, `MenuCatalog`) exist
  * and populates row 1 headers on any tab whose first row is empty.
@@ -334,19 +349,31 @@ export async function ensureSheetStructure(
     await adapter.createSheets(missingTitles);
   }
 
+  const headerRangesToCheck = TAB_SCHEMA.filter(({ title }) =>
+    existingSet.has(title),
+  ).map(({ title }) => `${title}!1:1`);
+  const existingHeaderMap = await readBatchRanges(adapter, headerRangesToCheck);
+
+  const headerWrites: Promise<void>[] = [];
   for (const { title, headers } of TAB_SCHEMA) {
     let needsHeaderWrite = !existingSet.has(title);
     if (!needsHeaderWrite) {
-      const headerRows = await adapter.getValues(`${title}!1:1`);
+      const headerRows = existingHeaderMap[`${title}!1:1`] ?? [];
       const firstRow = headerRows[0];
       needsHeaderWrite =
         !firstRow || firstRow.every((cell) => cell.trim() === "");
     }
 
     if (needsHeaderWrite) {
-      await adapter.updateValues(buildRowRange(title, 1, headers.length), [
-        headers,
-      ]);
+      headerWrites.push(
+        adapter.updateValues(buildRowRange(title, 1, headers.length), [
+          headers,
+        ]),
+      );
     }
+  }
+
+  if (headerWrites.length > 0) {
+    await Promise.all(headerWrites);
   }
 }

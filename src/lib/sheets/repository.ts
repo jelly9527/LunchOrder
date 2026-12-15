@@ -12,6 +12,7 @@ import {
   parseMenuCatalogRow,
   parseOrderItemRow,
   parseRoomRow,
+  readBatchRanges,
   ROOM_HEADERS,
   serializeMenuCatalogRow,
   serializeOrderItemRow,
@@ -77,11 +78,10 @@ export class LunchOrderRepository {
       .filter((row) => row.some((cell) => cell.trim() !== ""));
   }
 
-  private async findLiveRow(
-    sheetTitle: string,
+  private async findLiveRowInValues(
+    rows: string[][],
     predicate: (row: string[]) => boolean,
   ): Promise<{ rowNumber: number; row: string[] } | null> {
-    const rows = await this.adapter.getValues(sheetTitle);
     for (let index = 1; index < rows.length; index += 1) {
       const row = rows[index];
       if (row && predicate(row)) {
@@ -91,6 +91,20 @@ export class LunchOrderRepository {
     return null;
   }
 
+  private async findLiveRow(
+    sheetTitle: string,
+    predicate: (row: string[]) => boolean,
+  ): Promise<{ rowNumber: number; row: string[] } | null> {
+    const rows = await this.adapter.getValues(sheetTitle);
+    return this.findLiveRowInValues(rows, predicate);
+  }
+
+  private extractDataRows(rows: string[][]): string[][] {
+    return rows
+      .slice(1)
+      .filter((row) => row.some((cell) => cell.trim() !== ""));
+  }
+
   /**
    * Returns all `open` and `closed` rooms sorted newest-first alongside aggregated
    * item quantities and unique participant counts, excluding `archived` rooms.
@@ -98,10 +112,12 @@ export class LunchOrderRepository {
   async listActiveRooms(): Promise<ActiveRoomSummary[]> {
     await this.ensureInitialized();
 
-    const [roomRows, itemRows] = await Promise.all([
-      this.readDataRows(SHEET_TABS.ROOMS),
-      this.readDataRows(SHEET_TABS.ORDER_ITEMS),
+    const batch = await readBatchRanges(this.adapter, [
+      SHEET_TABS.ROOMS,
+      SHEET_TABS.ORDER_ITEMS,
     ]);
+    const roomRows = this.extractDataRows(batch[SHEET_TABS.ROOMS] ?? []);
+    const itemRows = this.extractDataRows(batch[SHEET_TABS.ORDER_ITEMS] ?? []);
 
     const statsByRoom = new Map<
       string,
@@ -169,6 +185,69 @@ export class LunchOrderRepository {
   }
 
   /**
+   * Fetches room metadata, room items, and matching restaurant catalog items in a single batch read.
+   */
+  async getRoomBundle(
+    roomId: string,
+    shouldIncludeDetails: (room: RoomRecord) => boolean,
+  ): Promise<{
+    room: RoomRecord;
+    items: OrderItemRecord[];
+    catalogItems: MenuCatalogItem[];
+  } | null> {
+    await this.ensureInitialized();
+    const targetId = roomId.trim();
+    if (!targetId) return null;
+
+    const batch = await readBatchRanges(this.adapter, [
+      SHEET_TABS.ROOMS,
+      SHEET_TABS.ORDER_ITEMS,
+      SHEET_TABS.MENU_CATALOG,
+    ]);
+    const match = await this.findLiveRowInValues(
+      batch[SHEET_TABS.ROOMS] ?? [],
+      (row) => (row[0] ?? "").trim() === targetId,
+    );
+    if (!match) {
+      return null;
+    }
+
+    const room = parseRoomRow(match.row);
+    if (room.status === "archived" || !shouldIncludeDetails(room)) {
+      return { room, items: [], catalogItems: [] };
+    }
+
+    const items: OrderItemRecord[] = [];
+    for (const row of this.extractDataRows(batch[SHEET_TABS.ORDER_ITEMS] ?? [])) {
+      const item = parseOrderItemRow(row);
+      if (item.itemId.trim() && item.roomId.trim() === room.roomId.trim()) {
+        items.push(item);
+      }
+    }
+
+    const targetRestaurantKey = normalizeLookupKey(room.restaurantName);
+    const catalogItems: MenuCatalogItem[] = [];
+    if (targetRestaurantKey) {
+      for (const row of this.extractDataRows(
+        batch[SHEET_TABS.MENU_CATALOG] ?? [],
+      )) {
+        const catalogItem = parseMenuCatalogRow(row);
+        if (
+          catalogItem.itemName.trim() &&
+          normalizeLookupKey(catalogItem.restaurantName) === targetRestaurantKey
+        ) {
+          catalogItems.push(catalogItem);
+        }
+      }
+      catalogItems.sort((a, b) =>
+        compareDescIso(a.lastOrderedAt, b.lastOrderedAt),
+      );
+    }
+
+    return { room, items, catalogItems };
+  }
+
+  /**
    * Appends a new room row to the `Rooms` tab.
    */
   async createRoom(room: RoomRecord): Promise<RoomRecord> {
@@ -178,6 +257,54 @@ export class LunchOrderRepository {
       [serializeRoomRow(room)],
     );
     return room;
+  }
+
+  /**
+   * Reads `Rooms` once, resolves `roomId`'s live 1-based row index, invokes `planUpdate`
+   * (skipping writes when rejected or unchanged), and writes the updated row in place.
+   */
+  async mutateActiveRoom<TFailure>(
+    roomId: string,
+    planUpdate: (
+      current: RoomRecord,
+    ) =>
+      | { ok: true; updated: RoomRecord; skipWrite?: boolean }
+      | { ok: false; failure: TFailure },
+  ): Promise<
+    | { status: "not_found" }
+    | { status: "rejected"; failure: TFailure }
+    | { status: "updated"; room: RoomRecord }
+  > {
+    await this.ensureInitialized();
+    const targetId = roomId.trim();
+    if (!targetId) return { status: "not_found" };
+
+    const match = await this.findLiveRow(
+      SHEET_TABS.ROOMS,
+      (row) => (row[0] ?? "").trim() === targetId,
+    );
+    if (!match) {
+      return { status: "not_found" };
+    }
+
+    const current = parseRoomRow(match.row);
+    if (current.status === "archived") {
+      return { status: "not_found" };
+    }
+
+    const plan = planUpdate(current);
+    if (!plan.ok) {
+      return { status: "rejected", failure: plan.failure };
+    }
+
+    if (!plan.skipWrite) {
+      await this.adapter.updateValues(
+        buildRowRange(SHEET_TABS.ROOMS, match.rowNumber, ROOM_HEADERS.length),
+        [serializeRoomRow(plan.updated)],
+      );
+    }
+
+    return { status: "updated", room: plan.updated };
   }
 
   /**
@@ -250,28 +377,201 @@ export class LunchOrderRepository {
   }
 
   /**
-   * Appends a new order item and upserts `(restaurantName, itemName)` into `MenuCatalog`.
+   * Appends a new order item and upserts `(restaurantName, itemName)` into `MenuCatalog` in parallel.
    */
   async addOrderItem(
     item: OrderItemRecord,
     restaurantName: string,
   ): Promise<OrderItemRecord> {
     await this.ensureInitialized();
-    await this.adapter.appendValues(
-      buildAppendRange(SHEET_TABS.ORDER_ITEMS, ORDER_ITEM_HEADERS.length),
-      [serializeOrderItemRow(item)],
-    );
+    const writes: Promise<void>[] = [
+      this.adapter.appendValues(
+        buildAppendRange(SHEET_TABS.ORDER_ITEMS, ORDER_ITEM_HEADERS.length),
+        [serializeOrderItemRow(item)],
+      ),
+    ];
 
     if (restaurantName.trim() && item.itemName.trim()) {
-      await this.upsertMenuCatalogItem(
-        restaurantName,
-        item.itemName,
-        item.unitPrice,
-        item.updatedAt || item.createdAt,
+      writes.push(
+        this.upsertMenuCatalogItem(
+          restaurantName,
+          item.itemName,
+          item.unitPrice,
+          item.updatedAt || item.createdAt,
+        ),
       );
     }
 
+    await Promise.all(writes);
     return item;
+  }
+
+  /**
+   * Reads `Rooms` and `OrderItems` in one batch, resolves live rows, validates via
+   * `authorizeAndPlan`, and writes the updated `OrderItem` (plus `MenuCatalog` if changed) in parallel.
+   */
+  async mutateOrderItemWithRoom<TFailure>(
+    roomId: string,
+    itemId: string,
+    authorizeRoom: (
+      room: RoomRecord,
+    ) => { ok: true } | { ok: false; failure: TFailure },
+    authorizeAndPlan: (
+      room: RoomRecord,
+      current: OrderItemRecord,
+    ) =>
+      | { ok: true; updated: OrderItemRecord }
+      | { ok: false; failure: TFailure },
+  ): Promise<
+    | { status: "not_found"; reason: "room" | "item" }
+    | { status: "rejected"; failure: TFailure }
+    | { status: "updated"; item: OrderItemRecord }
+  > {
+    await this.ensureInitialized();
+    const targetRoomId = roomId.trim();
+    const targetItemId = itemId.trim();
+    if (!targetRoomId || !targetItemId) {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const batch = await readBatchRanges(this.adapter, [
+      SHEET_TABS.ROOMS,
+      SHEET_TABS.ORDER_ITEMS,
+    ]);
+    const roomMatch = await this.findLiveRowInValues(
+      batch[SHEET_TABS.ROOMS] ?? [],
+      (row) => (row[0] ?? "").trim() === targetRoomId,
+    );
+    if (!roomMatch) {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const room = parseRoomRow(roomMatch.row);
+    if (room.status === "archived") {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const roomAuth = authorizeRoom(room);
+    if (!roomAuth.ok) {
+      return { status: "rejected", failure: roomAuth.failure };
+    }
+
+    const itemMatch = await this.findLiveRowInValues(
+      batch[SHEET_TABS.ORDER_ITEMS] ?? [],
+      (row) =>
+        (row[0] ?? "").trim() === targetItemId &&
+        (row[1] ?? "").trim() === room.roomId.trim(),
+    );
+    if (!itemMatch) {
+      return { status: "not_found", reason: "item" };
+    }
+
+    const current = parseOrderItemRow(itemMatch.row);
+    const plan = authorizeAndPlan(room, current);
+    if (!plan.ok) {
+      return { status: "rejected", failure: plan.failure };
+    }
+
+    const { updated } = plan;
+    const writes: Promise<void>[] = [
+      this.adapter.updateValues(
+        buildRowRange(
+          SHEET_TABS.ORDER_ITEMS,
+          itemMatch.rowNumber,
+          ORDER_ITEM_HEADERS.length,
+        ),
+        [serializeOrderItemRow(updated)],
+      ),
+    ];
+
+    const catalogChanged =
+      updated.itemName.trim() !== current.itemName.trim() ||
+      updated.unitPrice !== current.unitPrice;
+    if (
+      catalogChanged &&
+      room.restaurantName.trim() &&
+      updated.itemName.trim()
+    ) {
+      writes.push(
+        this.upsertMenuCatalogItem(
+          room.restaurantName,
+          updated.itemName,
+          updated.unitPrice,
+          updated.updatedAt || new Date().toISOString(),
+        ),
+      );
+    }
+
+    await Promise.all(writes);
+    return { status: "updated", item: updated };
+  }
+
+  /**
+   * Reads `Rooms` and `OrderItems` in one batch, resolves live rows, validates via
+   * `authorize`, and deletes the `OrderItem` row.
+   */
+  async deleteOrderItemWithRoom<TFailure>(
+    roomId: string,
+    itemId: string,
+    authorizeRoom: (
+      room: RoomRecord,
+    ) => { ok: true } | { ok: false; failure: TFailure },
+    authorizeItem: (
+      room: RoomRecord,
+      current: OrderItemRecord,
+    ) => { ok: true } | { ok: false; failure: TFailure },
+  ): Promise<
+    | { status: "not_found"; reason: "room" | "item" }
+    | { status: "rejected"; failure: TFailure }
+    | { status: "deleted" }
+  > {
+    await this.ensureInitialized();
+    const targetRoomId = roomId.trim();
+    const targetItemId = itemId.trim();
+    if (!targetRoomId || !targetItemId) {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const batch = await readBatchRanges(this.adapter, [
+      SHEET_TABS.ROOMS,
+      SHEET_TABS.ORDER_ITEMS,
+    ]);
+    const roomMatch = await this.findLiveRowInValues(
+      batch[SHEET_TABS.ROOMS] ?? [],
+      (row) => (row[0] ?? "").trim() === targetRoomId,
+    );
+    if (!roomMatch) {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const room = parseRoomRow(roomMatch.row);
+    if (room.status === "archived") {
+      return { status: "not_found", reason: "room" };
+    }
+
+    const roomAuth = authorizeRoom(room);
+    if (!roomAuth.ok) {
+      return { status: "rejected", failure: roomAuth.failure };
+    }
+
+    const itemMatch = await this.findLiveRowInValues(
+      batch[SHEET_TABS.ORDER_ITEMS] ?? [],
+      (row) =>
+        (row[0] ?? "").trim() === targetItemId &&
+        (row[1] ?? "").trim() === room.roomId.trim(),
+    );
+    if (!itemMatch) {
+      return { status: "not_found", reason: "item" };
+    }
+
+    const current = parseOrderItemRow(itemMatch.row);
+    const decision = authorizeItem(room, current);
+    if (!decision.ok) {
+      return { status: "rejected", failure: decision.failure };
+    }
+
+    await this.adapter.deleteRow(SHEET_TABS.ORDER_ITEMS, itemMatch.rowNumber);
+    return { status: "deleted" };
   }
 
   /**
@@ -433,14 +733,19 @@ export class LunchOrderRepository {
   }
 }
 
-let repositoryInstance: LunchOrderRepository | null = null;
+const globalForRepo = globalThis as typeof globalThis & {
+  __lunchOrderRepo?: LunchOrderRepository;
+};
 
 /**
  * Returns the singleton `LunchOrderRepository` backed by the live Google Sheets adapter.
+ * Stored on `globalThis` so initialized schema state persists across Next.js route chunks/HMR.
  */
 export function getRepository(): LunchOrderRepository {
-  if (!repositoryInstance) {
-    repositoryInstance = new LunchOrderRepository(createGoogleSheetsAdapter());
+  if (!globalForRepo.__lunchOrderRepo) {
+    globalForRepo.__lunchOrderRepo = new LunchOrderRepository(
+      createGoogleSheetsAdapter(),
+    );
   }
-  return repositoryInstance;
+  return globalForRepo.__lunchOrderRepo;
 }

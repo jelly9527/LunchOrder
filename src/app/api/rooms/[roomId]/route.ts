@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasRoomOrHostAccess } from "@/lib/auth";
 import { buildItemSuggestions } from "@/lib/catalog";
 import {
-  findActiveRoomOrNotFound,
   hasRoomPassword,
   parseJsonObject,
   serverErrorResponse,
@@ -40,17 +39,25 @@ export async function GET(
   try {
     const { roomId } = await context.params;
     const repo = getRepository();
-    const roomResult = await findActiveRoomOrNotFound(repo, roomId);
-    if (!roomResult.ok) {
-      return roomResult.response;
+    let access = { hasRoomAccess: false, isHost: false };
+
+    const bundle = await repo.getRoomBundle(roomId, (room) => {
+      access = hasRoomOrHostAccess(
+        request,
+        room.roomId,
+        hasRoomPassword(room),
+      );
+      return access.hasRoomAccess;
+    });
+
+    if (!bundle || bundle.room.status === "archived") {
+      return NextResponse.json(
+        { error: "找不到此開團房間" },
+        { status: 404 },
+      );
     }
 
-    const { room } = roomResult;
-    const access = hasRoomOrHostAccess(
-      request,
-      room.roomId,
-      hasRoomPassword(room),
-    );
+    const { room, items, catalogItems } = bundle;
     const publicRoom = toPublicRoom(room, {
       redactDetails: !access.hasRoomAccess,
     });
@@ -65,10 +72,6 @@ export async function GET(
       );
     }
 
-    const [items, catalogItems] = await Promise.all([
-      repo.listOrderItemsByRoom(room.roomId),
-      repo.listMenuCatalogByRestaurant(room.restaurantName),
-    ]);
     const suggestions = buildItemSuggestions(items, catalogItems);
 
     return NextResponse.json(
@@ -91,64 +94,14 @@ export async function PATCH(
 ): Promise<NextResponse> {
   try {
     const { roomId } = await context.params;
-    const repo = getRepository();
-    const roomResult = await findActiveRoomOrNotFound(repo, roomId);
-    if (!roomResult.ok) {
-      return roomResult.response;
-    }
-
-    const { room } = roomResult;
-    const access = hasRoomOrHostAccess(
-      request,
-      room.roomId,
-      hasRoomPassword(room),
-    );
-    if (!access.isHost) {
-      return NextResponse.json(
-        { error: "需要團主驗證才能進行此操作" },
-        { status: 403 },
-      );
-    }
-
     const parsedBody = await parseJsonObject(request);
     if (!parsedBody.ok) {
       return parsedBody.response;
     }
     const body = parsedBody.data;
 
-    if (body.action === "close") {
-      if (room.status === "closed") {
-        return NextResponse.json(
-          { room: toPublicRoom(room) },
-          { status: 200 },
-        );
-      }
-
-      const closedAt = new Date().toISOString();
-      const updated = await repo.updateRoom(room.roomId, (current) => {
-        if (current.status !== "open") {
-          return current;
-        }
-        return {
-          ...current,
-          status: "closed",
-          closedAt: current.closedAt || closedAt,
-        };
-      });
-
-      if (!updated || updated.status === "archived") {
-        return NextResponse.json(
-          { error: "找不到此開團房間" },
-          { status: 404 },
-        );
-      }
-
-      return NextResponse.json(
-        { room: toPublicRoom(updated) },
-        { status: 200 },
-      );
-    }
-
+    let nextHostNotes: string | undefined;
+    let nextOrderedGroups: Record<string, boolean> | undefined;
     if (body.action === "updateMeta") {
       const hasHostNotes = "hostNotes" in body && body.hostNotes !== undefined;
       const hasOrderedGroups =
@@ -161,7 +114,6 @@ export async function PATCH(
         );
       }
 
-      let nextHostNotes: string | undefined;
       if (hasHostNotes) {
         if (typeof body.hostNotes !== "string") {
           return NextResponse.json(
@@ -172,7 +124,6 @@ export async function PATCH(
         nextHostNotes = body.hostNotes;
       }
 
-      let nextOrderedGroups: Record<string, boolean> | undefined;
       if (hasOrderedGroups) {
         const parsedGroups = parseOrderedGroupsInput(body.orderedGroups);
         if (!parsedGroups.ok) {
@@ -183,34 +134,81 @@ export async function PATCH(
         }
         nextOrderedGroups = parsedGroups.value;
       }
-
-      const updated = await repo.updateRoom(room.roomId, (current) => {
-        if (current.status === "archived") {
-          return current;
-        }
-        return {
-          ...current,
-          ...(nextHostNotes !== undefined ? { hostNotes: nextHostNotes } : {}),
-          ...(nextOrderedGroups !== undefined
-            ? { orderedGroups: nextOrderedGroups }
-            : {}),
-        };
-      });
-
-      if (!updated || updated.status === "archived") {
-        return NextResponse.json(
-          { error: "找不到此開團房間" },
-          { status: 404 },
-        );
-      }
-
-      return NextResponse.json(
-        { room: toPublicRoom(updated) },
-        { status: 200 },
-      );
     }
 
-    return NextResponse.json({ error: "無效的操作類型" }, { status: 400 });
+    const repo = getRepository();
+    const closedAt = new Date().toISOString();
+    const result = await repo.mutateActiveRoom<NextResponse>(
+      roomId,
+      (current) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          current.roomId,
+          hasRoomPassword(current),
+        );
+        if (!access.isHost) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "需要團主驗證才能進行此操作" },
+              { status: 403 },
+            ),
+          };
+        }
+
+        if (body.action === "close") {
+          if (current.status === "closed") {
+            return { ok: true, updated: current, skipWrite: true };
+          }
+          return {
+            ok: true,
+            updated: {
+              ...current,
+              status: "closed",
+              closedAt: current.closedAt || closedAt,
+            },
+          };
+        }
+
+        if (body.action === "updateMeta") {
+          return {
+            ok: true,
+            updated: {
+              ...current,
+              ...(nextHostNotes !== undefined
+                ? { hostNotes: nextHostNotes }
+                : {}),
+              ...(nextOrderedGroups !== undefined
+                ? { orderedGroups: nextOrderedGroups }
+                : {}),
+            },
+          };
+        }
+
+        return {
+          ok: false,
+          failure: NextResponse.json(
+            { error: "無效的操作類型" },
+            { status: 400 },
+          ),
+        };
+      },
+    );
+
+    if (result.status === "not_found") {
+      return NextResponse.json(
+        { error: "找不到此開團房間" },
+        { status: 404 },
+      );
+    }
+    if (result.status === "rejected") {
+      return result.failure;
+    }
+
+    return NextResponse.json(
+      { room: toPublicRoom(result.room) },
+      { status: 200 },
+    );
   } catch (error) {
     return serverErrorResponse(error, "更新開團資料失敗");
   }
@@ -223,59 +221,59 @@ export async function DELETE(
   try {
     const { roomId } = await context.params;
     const repo = getRepository();
-    const roomResult = await findActiveRoomOrNotFound(repo, roomId);
-    if (!roomResult.ok) {
-      return roomResult.response;
-    }
-
-    const { room } = roomResult;
-    const access = hasRoomOrHostAccess(
-      request,
-      room.roomId,
-      hasRoomPassword(room),
-    );
-    if (!access.isHost) {
-      return NextResponse.json(
-        { error: "需要團主驗證才能刪除開團" },
-        { status: 403 },
-      );
-    }
-
-    if (room.status !== "closed") {
-      return NextResponse.json(
-        { error: "請先結團後再封存刪除開團" },
-        { status: 400 },
-      );
-    }
-
     const archivedAt = new Date().toISOString();
-    const updated = await repo.updateRoom(room.roomId, (current) => {
-      if (current.status !== "closed") {
-        return current;
-      }
-      return {
-        ...current,
-        status: "archived",
-        archivedAt,
-      };
-    });
 
-    if (!updated) {
+    const result = await repo.mutateActiveRoom<NextResponse>(
+      roomId,
+      (current) => {
+        const access = hasRoomOrHostAccess(
+          request,
+          current.roomId,
+          hasRoomPassword(current),
+        );
+        if (!access.isHost) {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "需要團主驗證才能刪除開團" },
+              { status: 403 },
+            ),
+          };
+        }
+
+        if (current.status !== "closed") {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "請先結團後再封存刪除開團" },
+              { status: 400 },
+            ),
+          };
+        }
+
+        return {
+          ok: true,
+          updated: {
+            ...current,
+            status: "archived",
+            archivedAt,
+          },
+        };
+      },
+    );
+
+    if (result.status === "not_found") {
       return NextResponse.json(
         { error: "找不到此開團房間" },
         { status: 404 },
       );
     }
-
-    if (updated.status !== "archived") {
-      return NextResponse.json(
-        { error: "請先結團後再封存刪除開團" },
-        { status: 400 },
-      );
+    if (result.status === "rejected") {
+      return result.failure;
     }
 
     return NextResponse.json(
-      { room: toPublicRoom(updated) },
+      { room: toPublicRoom(result.room) },
       { status: 200 },
     );
   } catch (error) {
