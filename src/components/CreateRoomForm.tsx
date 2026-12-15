@@ -20,10 +20,14 @@ import {
   UtensilsCrossed,
 } from "lucide-react";
 import { todayInTaipei } from "@/lib/catalog";
+import {
+  PAYMENT_METHOD_OPTIONS,
+  buildPaymentMethodText,
+  type PaymentMethodOption,
+} from "@/lib/payment-method";
 import type { CustomFieldDef, CustomFieldType, RoomPublic } from "@/lib/types";
 
 const NICKNAME_STORAGE_KEY = "lunch_order_nickname";
-const PAYMENT_PRESETS = ["現金", "LINE Pay", "銀行轉帳", "街口支付"] as const;
 
 interface CustomFieldDraft {
   id: string;
@@ -83,7 +87,11 @@ export default function CreateRoomForm() {
   const [hostNickname, setHostNickname] = useState("");
   const [orderDate, setOrderDate] = useState("");
   const [restaurantName, setRestaurantName] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("");
+  const [selectedPaymentMethods, setSelectedPaymentMethods] = useState<
+    PaymentMethodOption[]
+  >([]);
+  const [bankAccount, setBankAccount] = useState("");
+  const [otherPaymentDetail, setOtherPaymentDetail] = useState("");
   const [roomPassword, setRoomPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [menuNote, setMenuNote] = useState("");
@@ -117,6 +125,15 @@ export default function CreateRoomForm() {
       }
     };
   }, []);
+
+    const handleTogglePaymentMethod = (option: PaymentMethodOption) => {
+    setSelectedPaymentMethods((prev) =>
+      prev.includes(option)
+        ? prev.filter((item) => item !== option)
+        : [...prev, option],
+    );
+    setFormError(null);
+  };
 
   const handleAddCustomField = () => {
     const fieldId = `field_${nextFieldSeqRef.current}`;
@@ -178,9 +195,13 @@ export default function CreateRoomForm() {
       return { ok: false, error: "請填寫店家名稱" };
     }
 
-    const trimmedPaymentMethod = paymentMethod.trim();
-    if (!trimmedPaymentMethod) {
-      return { ok: false, error: "請填寫或選擇收款方式" };
+    const paymentResult = buildPaymentMethodText({
+      selectedMethods: selectedPaymentMethods,
+      bankAccount,
+      otherDetail: otherPaymentDetail,
+    });
+    if (!paymentResult.ok) {
+      return { ok: false, error: paymentResult.error };
     }
 
     const seenLabels = new Set<string>();
@@ -227,7 +248,7 @@ export default function CreateRoomForm() {
         hostNickname: trimmedHostNickname,
         orderDate: trimmedOrderDate,
         restaurantName: trimmedRestaurantName,
-        paymentMethod: trimmedPaymentMethod,
+        paymentMethod: paymentResult.value,
         roomPassword: roomPassword.trim() === "" ? "" : roomPassword,
         menuNote: menuNote.trim(),
         customFields: builtCustomFields,
@@ -559,46 +580,82 @@ export default function CreateRoomForm() {
             </div>
 
             <div>
-              <label
-                htmlFor="paymentMethod"
-                className="block text-sm font-medium text-stone-800"
+              <span className="block text-sm font-medium text-stone-800">
+                收款方式（可多選） <span className="text-rose-600">*</span>
+              </span>
+              <div
+                className="mt-2 flex flex-wrap gap-2"
+                role="group"
+                aria-label="收款方式（可多選）"
               >
-                收款方式 <span className="text-rose-600">*</span>
-              </label>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {PAYMENT_PRESETS.map((preset) => {
-                  const isSelected = paymentMethod.trim() === preset;
+                {PAYMENT_METHOD_OPTIONS.map((option) => {
+                  const isSelected = selectedPaymentMethods.includes(option);
                   return (
                     <button
-                      key={preset}
+                      key={option}
                       type="button"
-                      onClick={() => {
-                        setPaymentMethod(preset);
-                        setFormError(null);
-                      }}
-                      className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      aria-pressed={isSelected}
+                      onClick={() => handleTogglePaymentMethod(option)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
                         isSelected
-                          ? "border-amber-500 bg-amber-50 text-amber-800"
+                          ? "border-amber-500 bg-amber-50 text-amber-800 shadow-2xs"
                           : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300 hover:bg-stone-100"
                       }`}
                     >
-                      {preset}
+                      {isSelected && (
+                        <Check className="h-3.5 w-3.5 text-amber-600" />
+                      )}
+                      <span>{option}</span>
                     </button>
                   );
                 })}
               </div>
-              <input
-                id="paymentMethod"
-                type="text"
-                value={paymentMethod}
-                onChange={(e) => {
-                  setPaymentMethod(e.target.value);
-                  setFormError(null);
-                }}
-                placeholder="點選上方快速選項或自行輸入（例如：LINE Pay / 現金）"
-                aria-required="true"
-                className="mt-2 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
-              />
+
+              {selectedPaymentMethods.includes("銀行轉帳") && (
+                <div className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3">
+                  <label
+                    htmlFor="bankAccount"
+                    className="block text-xs font-medium text-stone-800"
+                  >
+                    銀行帳戶 <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="bankAccount"
+                    type="text"
+                    value={bankAccount}
+                    onChange={(e) => {
+                      setBankAccount(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="例如：台新 (812) 2888-10-1234567-8（王小明）"
+                    aria-required="true"
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {selectedPaymentMethods.includes("其他") && (
+                <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50/80 p-3">
+                  <label
+                    htmlFor="otherPaymentDetail"
+                    className="block text-xs font-medium text-stone-800"
+                  >
+                    其他收款方式說明 <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="otherPaymentDetail"
+                    type="text"
+                    value={otherPaymentDetail}
+                    onChange={(e) => {
+                      setOtherPaymentDetail(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="例如：悠遊付、全支付、貨到再平分"
+                    aria-required="true"
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
           </section>
 

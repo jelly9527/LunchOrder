@@ -355,10 +355,10 @@ export default function HomeClient() {
                               團主：{room.hostNickname}
                             </dd>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <Wallet className="h-4 w-4 shrink-0 text-stone-400" />
+                          <div className="flex items-start gap-2">
+                            <Wallet className="mt-0.5 h-4 w-4 shrink-0 text-stone-400" />
                             <dt className="sr-only">收款方式</dt>
-                            <dd className="truncate">
+                            <dd className="line-clamp-2 break-words">
                               收款方式：{room.paymentMethod}
                             </dd>
                           </div>

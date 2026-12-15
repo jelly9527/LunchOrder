@@ -1626,10 +1626,12 @@ export default function RoomClient({ roomId }: { roomId: string }) {
                       <dt className="sr-only">團主暱稱</dt>
                       <dd>團主：{room.hostNickname}</dd>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Wallet className="h-4 w-4 text-stone-400" />
+                    <div className="flex items-start gap-1.5">
+                      <Wallet className="mt-0.5 h-4 w-4 shrink-0 text-stone-400" />
                       <dt className="sr-only">收款方式</dt>
-                      <dd>收款方式：{room.paymentMethod}</dd>
+                      <dd className="break-words">
+                        收款方式：{room.paymentMethod}
+                      </dd>
                     </div>
                   </dl>
                 </div>
