@@ -772,4 +772,47 @@ describe("batchGetValues & single-round-trip operations", () => {
     const saved = await repo.getOrderItemById("room-legacy", "item-pm");
     expect(saved?.paidMethod).toBe("銀行轉帳");
   });
+
+  it("listKnownRestaurants deduplicates case/whitespace variants across MenuCatalog and Rooms sorted newest first in one batchGet", async () => {
+    const adapter = new FakeSheetsAdapter();
+    adapter.seedSheet(SHEET_TABS.ROOMS, [ROOM_HEADERS]);
+    adapter.seedSheet(SHEET_TABS.ORDER_ITEMS, [ORDER_ITEM_HEADERS]);
+    adapter.seedSheet(SHEET_TABS.MENU_CATALOG, [MENU_CATALOG_HEADERS]);
+
+    const repo = new LunchOrderRepository(adapter);
+    await repo.createRoom(
+      makeRoom({
+        roomId: "room-old",
+        restaurantName: "迷客夏",
+        createdAt: "2026-12-10T01:00:00.000Z",
+      }),
+    );
+    await repo.createRoom(
+      makeRoom({
+        roomId: "room-new",
+        restaurantName: " 八方雲集 ",
+        createdAt: "2026-12-14T02:00:00.000Z",
+      }),
+    );
+    await repo.upsertMenuCatalogItem(
+      "八方雲集",
+      "鍋貼",
+      65,
+      "2026-12-13T04:00:00.000Z",
+    );
+    await repo.upsertMenuCatalogItem(
+      "50嵐",
+      "波霸奶茶",
+      55,
+      "2026-12-15T04:00:00.000Z",
+    );
+
+    adapter.getValuesCalls = 0;
+    adapter.batchGetValuesCalls = 0;
+
+    const restaurants = await repo.listKnownRestaurants();
+    expect(restaurants).toEqual(["50嵐", "八方雲集", "迷客夏"]);
+    expect(adapter.getValuesCalls).toBe(0);
+    expect(adapter.batchGetValuesCalls).toBe(1);
+  });
 });

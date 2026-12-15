@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -19,7 +19,7 @@ import {
   Trash2,
   UtensilsCrossed,
 } from "lucide-react";
-import { todayInTaipei } from "@/lib/catalog";
+import { normalizeLookupKey, todayInTaipei } from "@/lib/catalog";
 import {
   PAYMENT_METHOD_OPTIONS,
   buildPaymentMethodText,
@@ -87,6 +87,9 @@ export default function CreateRoomForm() {
   const [hostNickname, setHostNickname] = useState("");
   const [orderDate, setOrderDate] = useState("");
   const [restaurantName, setRestaurantName] = useState("");
+  const [historicalRestaurants, setHistoricalRestaurants] = useState<string[]>(
+    [],
+  );
   const [selectedPaymentMethods, setSelectedPaymentMethods] = useState<
     PaymentMethodOption[]
   >([]);
@@ -120,12 +123,45 @@ export default function CreateRoomForm() {
       // Ignore unavailable localStorage
     }
 
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch("/api/restaurants", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { restaurants?: string[] };
+        if (Array.isArray(data.restaurants)) {
+          setHistoricalRestaurants(
+            data.restaurants.filter(
+              (name): name is string =>
+                typeof name === "string" && name.trim().length > 0,
+            ),
+          );
+        }
+      } catch {
+        // Ignore network/abort errors; users can still type any restaurant manually
+      }
+    })();
+
     return () => {
+      controller.abort();
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
       }
     };
   }, []);
+
+  const matchedRestaurantValue = useMemo(() => {
+    const targetKey = normalizeLookupKey(restaurantName);
+    if (!targetKey) return "";
+    return (
+      historicalRestaurants.find(
+        (name) => normalizeLookupKey(name) === targetKey,
+      ) ?? ""
+    );
+  }, [restaurantName, historicalRestaurants]);
 
   const handleTogglePaymentMethod = (option: PaymentMethodOption) => {
     setSelectedPaymentMethods((prev) =>
@@ -482,7 +518,7 @@ export default function CreateRoomForm() {
 
           <div className="flex items-center gap-2 text-sm font-semibold text-stone-700">
             <UtensilsCrossed className="h-4 w-4 text-amber-600" />
-            <span>公司訂午餐團購</span>
+            <span>點餐小幫手</span>
           </div>
         </div>
       </header>
@@ -567,6 +603,33 @@ export default function CreateRoomForm() {
               >
                 店家名稱 <span className="text-rose-600">*</span>
               </label>
+
+              {historicalRestaurants.length > 0 && (
+                <div className="mt-1.5">
+                  <select
+                    id="restaurantHistorySelect"
+                    aria-label="從歷史店家快速帶入"
+                    value={matchedRestaurantValue}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setRestaurantName(e.target.value);
+                        setFormError(null);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-stone-200 bg-stone-50/80 px-3.5 py-2 text-sm text-stone-700 focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+                  >
+                    <option value="">
+                      — 從歷史店家快速帶入（或下方直接輸入新店家）—
+                    </option>
+                    {historicalRestaurants.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <input
                 id="restaurantName"
                 type="text"

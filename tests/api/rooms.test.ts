@@ -140,6 +140,7 @@ import {
 import { POST as verifyHost } from "@/app/api/rooms/[roomId]/verify-host/route";
 import { POST as verifyRoom } from "@/app/api/rooms/[roomId]/verify-room/route";
 import { GET as listRooms, POST as createRoom } from "@/app/api/rooms/route";
+import { GET as listRestaurants } from "@/app/api/restaurants/route";
 
 function makeJsonRequest(
   url: string,
@@ -952,6 +953,32 @@ describe("Rooms API Route Handlers", () => {
       expect(currentAdapter.getRawRows(SHEET_TABS.ROOMS)).toHaveLength(2);
       expect(currentAdapter.getRawRows(SHEET_TABS.ORDER_ITEMS)).toHaveLength(2);
       expect(currentAdapter.getRawRows(SHEET_TABS.MENU_CATALOG)).toHaveLength(2);
+    });
+  });
+
+  describe("GET /api/restaurants", () => {
+    it("returns deduplicated historical restaurant names from MenuCatalog and Rooms without exposing room secrets", async () => {
+      await createRoom(
+        makeJsonRequest("http://localhost/api/rooms", "POST", {
+          hostNickname: "小明",
+          orderDate: "2026-12-12",
+          restaurantName: "梁社漢排骨",
+          paymentMethod: "現金",
+          roomPassword: "secret",
+        }),
+      );
+      await currentRepo.upsertMenuCatalogItem(
+        "八方雲集",
+        "鍋貼",
+        65,
+        "2026-12-30T04:00:00.000Z",
+      );
+
+      const res = await listRestaurants();
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expectNoSecretHashes(body);
+      expect(body.restaurants).toEqual(["八方雲集", "梁社漢排骨"]);
     });
   });
 });

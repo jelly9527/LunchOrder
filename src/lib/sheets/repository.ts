@@ -676,6 +676,48 @@ export class LunchOrderRepository {
   }
 
   /**
+   * Lists unique historical restaurant names across `MenuCatalog` and `Rooms`
+   * in a single batch read, ordered by most recently used.
+   */
+  async listKnownRestaurants(): Promise<string[]> {
+    await this.ensureInitialized();
+
+    const batch = await readBatchRanges(this.adapter, [
+      SHEET_TABS.MENU_CATALOG,
+      SHEET_TABS.ROOMS,
+    ]);
+
+    const byKey = new Map<string, { name: string; lastUsedAt: string }>();
+
+    const recordRestaurant = (rawName: string, timestamp: string) => {
+      const trimmed = rawName.trim();
+      const key = normalizeLookupKey(trimmed);
+      if (!key) return;
+
+      const existing = byKey.get(key);
+      if (!existing || compareDescIso(timestamp, existing.lastUsedAt) < 0) {
+        byKey.set(key, { name: trimmed, lastUsedAt: timestamp });
+      }
+    };
+
+    for (const row of this.extractDataRows(
+      batch[SHEET_TABS.MENU_CATALOG] ?? [],
+    )) {
+      const item = parseMenuCatalogRow(row);
+      recordRestaurant(item.restaurantName, item.lastOrderedAt);
+    }
+
+    for (const row of this.extractDataRows(batch[SHEET_TABS.ROOMS] ?? [])) {
+      const room = parseRoomRow(row);
+      recordRestaurant(room.restaurantName, room.createdAt);
+    }
+
+    return Array.from(byKey.values())
+      .sort((a, b) => compareDescIso(a.lastUsedAt, b.lastUsedAt))
+      .map((entry) => entry.name);
+  }
+
+  /**
    * Upserts an item into `MenuCatalog` matched by normalized `(restaurantName, itemName)`.
    */
   async upsertMenuCatalogItem(
