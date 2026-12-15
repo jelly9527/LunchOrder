@@ -55,12 +55,20 @@ describe("todayInTaipei", () => {
 });
 
 describe("buildItemSuggestions", () => {
-  it("lists deduplicated current room items first, then appends non-overlapping catalog items", () => {
+  it("deduplicates by item name keeping the latest price for current and history items without duplicates across sections", () => {
     const currentItems: OrderItemRecord[] = [
-      makeOrderItem(" 招牌鍋貼 ", 65, { itemId: "i1" }),
-      makeOrderItem("招牌鍋貼", 65, { itemId: "i2", nickname: "Bob" }),
-      makeOrderItem("招牌鍋貼", 75, { itemId: "i3", nickname: "Carol" }),
-      makeOrderItem("Latte", 90, { itemId: "i4" }),
+      makeOrderItem(" 招牌鍋貼 ", 65, {
+        itemId: "i1",
+        createdAt: "2026-12-14T03:00:00.000Z",
+        updatedAt: "2026-12-14T03:00:00.000Z",
+      }),
+      makeOrderItem("招牌鍋貼", 75, {
+        itemId: "i2",
+        nickname: "Bob",
+        createdAt: "2026-12-14T04:00:00.000Z",
+        updatedAt: "2026-12-14T04:00:00.000Z",
+      }),
+      makeOrderItem("Latte", 90, { itemId: "i3" }),
     ];
 
     const catalogItems: MenuCatalogItem[] = [
@@ -73,14 +81,8 @@ describe("buildItemSuggestions", () => {
       {
         restaurantName: "八方雲集",
         itemName: "latte",
-        unitPrice: 90,
+        unitPrice: 80,
         lastOrderedAt: "2026-12-10T04:00:00.000Z",
-      },
-      {
-        restaurantName: "八方雲集",
-        itemName: "酸辣湯",
-        unitPrice: 35,
-        lastOrderedAt: "2026-12-11T04:00:00.000Z",
       },
       {
         restaurantName: "八方雲集",
@@ -88,15 +90,39 @@ describe("buildItemSuggestions", () => {
         unitPrice: 35,
         lastOrderedAt: "2026-12-09T04:00:00.000Z",
       },
+      {
+        restaurantName: "八方雲集",
+        itemName: "酸辣湯",
+        unitPrice: 40,
+        lastOrderedAt: "2026-12-11T04:00:00.000Z",
+      },
     ];
 
     const suggestions = buildItemSuggestions(currentItems, catalogItems);
 
     expect(suggestions).toEqual([
-      { itemName: "招牌鍋貼", unitPrice: 65, source: "current" },
       { itemName: "招牌鍋貼", unitPrice: 75, source: "current" },
       { itemName: "Latte", unitPrice: 90, source: "current" },
-      { itemName: "酸辣湯", unitPrice: 35, source: "history" },
+      { itemName: "酸辣湯", unitPrice: 40, source: "history" },
+    ]);
+  });
+
+  it("prefers later array entry when timestamps are identical or empty", () => {
+    const currentItems: OrderItemRecord[] = [
+      makeOrderItem("雞排", 85, {
+        itemId: "i1",
+        createdAt: "",
+        updatedAt: "",
+      }),
+      makeOrderItem("雞排", 95, {
+        itemId: "i2",
+        createdAt: "",
+        updatedAt: "",
+      }),
+    ];
+
+    expect(buildItemSuggestions(currentItems, [])).toEqual([
+      { itemName: "雞排", unitPrice: 95, source: "current" },
     ]);
   });
 });

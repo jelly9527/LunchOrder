@@ -1011,27 +1011,16 @@ export default function RoomClient({ roomId }: { roomId: string }) {
           : [...prev, savedItem],
       );
       setSuggestions((prev) => {
-        const key = `${normalizeLookupKey(savedItem.itemName)}\0${savedItem.unitPrice}`;
-        const existingIndex = prev.findIndex(
-          (entry) =>
-            `${normalizeLookupKey(entry.itemName)}\0${entry.unitPrice}` === key,
+        const key = normalizeLookupKey(savedItem.itemName);
+        const updatedEntry = {
+          itemName: savedItem.itemName.trim(),
+          unitPrice: savedItem.unitPrice,
+          source: "current" as const,
+        };
+        const withoutSameItem = prev.filter(
+          (entry) => normalizeLookupKey(entry.itemName) !== key,
         );
-        if (existingIndex === -1) {
-          return [
-            {
-              itemName: savedItem.itemName,
-              unitPrice: savedItem.unitPrice,
-              source: "current",
-            },
-            ...prev,
-          ];
-        }
-        if (prev[existingIndex].source === "current") {
-          return prev;
-        }
-        return prev.map((entry, idx) =>
-          idx === existingIndex ? { ...entry, source: "current" } : entry,
-        );
+        return [updatedEntry, ...withoutSameItem];
       });
 
       resetOrderForm(normalizedNickname);

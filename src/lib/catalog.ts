@@ -23,38 +23,78 @@ export function todayInTaipei(): string {
   }).format(new Date());
 }
 
+function parseTimestamp(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
 /**
- * Builds deduplicated item autocomplete suggestions with current room items first
- * followed by non-overlapping historical MenuCatalog items.
+ * Builds deduplicated item autocomplete suggestions keyed by normalized item name,
+ * keeping only the latest price per item (current room items first, then non-overlapping
+ * historical MenuCatalog items).
  */
 export function buildItemSuggestions(
   currentItems: OrderItemRecord[],
   catalogItems: MenuCatalogItem[],
 ): ItemSuggestion[] {
-  const seen = new Set<string>();
-  const suggestions: ItemSuggestion[] = [];
-
-  const appendIfUnique = (
-    rawName: string,
-    unitPrice: number,
-    source: ItemSuggestion["source"],
-  ) => {
-    const itemName = rawName.trim();
-    if (!itemName) return;
-
-    const dedupeKey = `${normalizeLookupKey(itemName)}\0${unitPrice}`;
-    if (seen.has(dedupeKey)) return;
-
-    seen.add(dedupeKey);
-    suggestions.push({ itemName, unitPrice, source });
-  };
+  const currentByKey = new Map<
+    string,
+    { itemName: string; unitPrice: number; ts: number }
+  >();
 
   for (const item of currentItems) {
-    appendIfUnique(item.itemName, item.unitPrice, "current");
+    const itemName = item.itemName.trim();
+    if (!itemName) continue;
+
+    const key = normalizeLookupKey(itemName);
+    const ts = parseTimestamp(item.updatedAt || item.createdAt);
+    const existing = currentByKey.get(key);
+    if (!existing || ts >= existing.ts) {
+      currentByKey.set(key, {
+        itemName,
+        unitPrice: item.unitPrice,
+        ts,
+      });
+    }
   }
 
+  const historyByKey = new Map<
+    string,
+    { itemName: string; unitPrice: number; ts: number }
+  >();
+
   for (const item of catalogItems) {
-    appendIfUnique(item.itemName, item.unitPrice, "history");
+    const itemName = item.itemName.trim();
+    if (!itemName) continue;
+
+    const key = normalizeLookupKey(itemName);
+    if (currentByKey.has(key)) continue;
+
+    const ts = parseTimestamp(item.lastOrderedAt);
+    const existing = historyByKey.get(key);
+    if (!existing || ts >= existing.ts) {
+      historyByKey.set(key, {
+        itemName,
+        unitPrice: item.unitPrice,
+        ts,
+      });
+    }
+  }
+
+  const suggestions: ItemSuggestion[] = [];
+  for (const entry of currentByKey.values()) {
+    suggestions.push({
+      itemName: entry.itemName,
+      unitPrice: entry.unitPrice,
+      source: "current",
+    });
+  }
+  for (const entry of historyByKey.values()) {
+    suggestions.push({
+      itemName: entry.itemName,
+      unitPrice: entry.unitPrice,
+      source: "history",
+    });
   }
 
   return suggestions;
