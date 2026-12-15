@@ -43,6 +43,7 @@ function makeItem(overrides: Partial<OrderItemRecord> = {}): OrderItemRecord {
     customValuesReadable: "",
     paidByJoiner: false,
     confirmedByHost: false,
+    paidMethod: "",
     createdAt: "2026-12-14T04:00:00.000Z",
     updatedAt: "2026-12-14T04:00:00.000Z",
     ...overrides,

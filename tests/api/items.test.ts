@@ -232,6 +232,7 @@ function makeOrderItem(
     customValuesReadable: "辣度: 不辣",
     paidByJoiner: false,
     confirmedByHost: false,
+    paidMethod: "",
     createdAt: "2026-12-14T03:00:00.000Z",
     updatedAt: "2026-12-14T03:00:00.000Z",
     ...overrides,
@@ -666,6 +667,7 @@ describe("OrderItems API Route Handlers", () => {
       );
 
       // Joiner with matching actorNickname CAN toggle paidByJoiner in closed room
+      // Single-method room auto-populates paidMethod when omitted
       const ownerPaidRes = await patchOrderItem(
         makeJsonRequest(
           "http://localhost/api/rooms/room-pay/items/item-pay",
@@ -677,7 +679,36 @@ describe("OrderItems API Route Handlers", () => {
       expect(ownerPaidRes.status).toBe(200);
       const ownerPaidBody = await ownerPaidRes.json();
       expect(ownerPaidBody.item.paidByJoiner).toBe(true);
+      expect(ownerPaidBody.item.paidMethod).toBe("LINE Pay");
       expect(ownerPaidBody.item.confirmedByHost).toBe(false);
+
+      // Explicit paidMethod can be saved by owner and cleared when unmarking paidByJoiner
+      const customMethodRes = await patchOrderItem(
+        makeJsonRequest(
+          "http://localhost/api/rooms/room-pay/items/item-pay",
+          "PATCH",
+          {
+            actorNickname: "Alice",
+            paidByJoiner: true,
+            paidMethod: "銀行轉帳",
+          },
+        ),
+        makeItemParams("room-pay", "item-pay"),
+      );
+      expect(customMethodRes.status).toBe(200);
+      const customMethodBody = await customMethodRes.json();
+      expect(customMethodBody.item.paidMethod).toBe("銀行轉帳");
+
+      // Mismatched actorNickname cannot update paidMethod -> 403
+      const mismatchMethodRes = await patchOrderItem(
+        makeJsonRequest(
+          "http://localhost/api/rooms/room-pay/items/item-pay",
+          "PATCH",
+          { actorNickname: "Bob", paidMethod: "現金" },
+        ),
+        makeItemParams("room-pay", "item-pay"),
+      );
+      expect(mismatchMethodRes.status).toBe(403);
 
       // Mismatched actorNickname -> 403
       const mismatchRes = await patchOrderItem(
@@ -735,6 +766,20 @@ describe("OrderItems API Route Handlers", () => {
       expect(hostConfirmRes.status).toBe(200);
       const hostConfirmBody = await hostConfirmRes.json();
       expect(hostConfirmBody.item.confirmedByHost).toBe(true);
+
+      // Unmarking paidByJoiner clears paidMethod
+      const unmarkPaidRes = await patchOrderItem(
+        makeJsonRequest(
+          "http://localhost/api/rooms/room-pay/items/item-pay",
+          "PATCH",
+          { actorNickname: "Alice", paidByJoiner: false },
+        ),
+        makeItemParams("room-pay", "item-pay"),
+      );
+      expect(unmarkPaidRes.status).toBe(200);
+      const unmarkPaidBody = await unmarkPaidRes.json();
+      expect(unmarkPaidBody.item.paidByJoiner).toBe(false);
+      expect(unmarkPaidBody.item.paidMethod).toBe("");
     });
 
     it("allows owner to edit item details in open room, syncs MenuCatalog, rejects empty/invalid patches, and returns 404 for unknown items", async () => {

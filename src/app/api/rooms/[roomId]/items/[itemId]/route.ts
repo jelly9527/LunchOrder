@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasRoomOrHostAccess } from "@/lib/auth";
+import { extractRoomPaymentChoices } from "@/lib/payment-method";
 import {
   validateCustomValuesInput,
   validateQuantity,
@@ -94,9 +95,15 @@ export async function PATCH(
       hasQuantity ||
       hasCustomValues;
     const hasPaidByJoiner = body.paidByJoiner !== undefined;
+    const hasPaidMethod = body.paidMethod !== undefined;
     const hasConfirmedByHost = body.confirmedByHost !== undefined;
 
-    if (!hasDetailChanges && !hasPaidByJoiner && !hasConfirmedByHost) {
+    if (
+      !hasDetailChanges &&
+      !hasPaidByJoiner &&
+      !hasPaidMethod &&
+      !hasConfirmedByHost
+    ) {
       return NextResponse.json(
         { error: "請提供要更新的欄位" },
         { status: 400 },
@@ -156,7 +163,7 @@ export async function PATCH(
           };
         }
 
-        if (hasPaidByJoiner && !(isHost || isOwner)) {
+        if ((hasPaidByJoiner || hasPaidMethod) && !(isHost || isOwner)) {
           return {
             ok: false,
             failure: NextResponse.json(
@@ -280,6 +287,39 @@ export async function PATCH(
           nextPaidByJoiner = body.paidByJoiner;
         }
 
+        let nextPaidMethod: string | undefined;
+        const effectivePaidByJoiner = nextPaidByJoiner ?? existing.paidByJoiner;
+        if (hasPaidMethod && typeof body.paidMethod !== "string") {
+          return {
+            ok: false,
+            failure: NextResponse.json(
+              { error: "付款方式格式無效" },
+              { status: 400 },
+            ),
+          };
+        }
+
+        if (nextPaidByJoiner === false) {
+          nextPaidMethod = "";
+        } else if (hasPaidMethod) {
+          const trimmedMethod = (body.paidMethod as string).trim();
+          if (effectivePaidByJoiner && !trimmedMethod) {
+            return {
+              ok: false,
+              failure: NextResponse.json(
+                { error: "請選擇付款方式" },
+                { status: 400 },
+              ),
+            };
+          }
+          nextPaidMethod = trimmedMethod;
+        } else if (nextPaidByJoiner === true && !existing.paidMethod.trim()) {
+          const choices = extractRoomPaymentChoices(room.paymentMethod);
+          if (choices.length === 1) {
+            nextPaidMethod = choices[0];
+          }
+        }
+
         let nextConfirmedByHost: boolean | undefined;
         if (hasConfirmedByHost) {
           if (typeof body.confirmedByHost !== "boolean") {
@@ -312,6 +352,9 @@ export async function PATCH(
               : {}),
             ...(nextPaidByJoiner !== undefined
               ? { paidByJoiner: nextPaidByJoiner }
+              : {}),
+            ...(nextPaidMethod !== undefined
+              ? { paidMethod: nextPaidMethod }
               : {}),
             ...(nextConfirmedByHost !== undefined
               ? { confirmedByHost: nextConfirmedByHost }

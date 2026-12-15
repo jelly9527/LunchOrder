@@ -178,6 +178,7 @@ function makeOrderItem(overrides: Partial<OrderItemRecord> = {}): OrderItemRecor
     customValuesReadable: "辣度: 不辣",
     paidByJoiner: false,
     confirmedByHost: false,
+    paidMethod: "",
     createdAt: "2026-12-14T03:00:00.000Z",
     updatedAt: "2026-12-14T03:00:00.000Z",
     ...overrides,

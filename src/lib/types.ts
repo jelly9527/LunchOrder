@@ -45,6 +45,7 @@ export interface OrderItemRecord {
   customValuesReadable: string;
   paidByJoiner: boolean;
   confirmedByHost: boolean;
+  paidMethod: string;
   createdAt: string;
   updatedAt: string;
 }

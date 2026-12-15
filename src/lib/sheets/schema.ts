@@ -44,6 +44,7 @@ export const ORDER_ITEM_HEADERS = [
   "confirmed_by_host",
   "created_at",
   "updated_at",
+  "paid_method",
 ];
 
 export const MENU_CATALOG_HEADERS = [
@@ -254,7 +255,7 @@ export function parseRoomRow(row: string[]): RoomRecord {
 }
 
 /**
- * Serializes an `OrderItemRecord` into a 12-column `OrderItems` sheet row.
+ * Serializes an `OrderItemRecord` into a 13-column `OrderItems` sheet row.
  */
 export function serializeOrderItemRow(item: OrderItemRecord): string[] {
   return [
@@ -270,6 +271,7 @@ export function serializeOrderItemRow(item: OrderItemRecord): string[] {
     item.confirmedByHost ? "TRUE" : "FALSE",
     item.createdAt,
     item.updatedAt,
+    item.paidMethod ?? "",
   ];
 }
 
@@ -290,6 +292,7 @@ export function parseOrderItemRow(row: string[]): OrderItemRecord {
     confirmedByHost: parseSheetBoolean(row[9]),
     createdAt: row[10] ?? "",
     updatedAt: row[11] ?? "",
+    paidMethod: row[12] ?? "",
   };
 }
 
@@ -361,7 +364,9 @@ export async function ensureSheetStructure(
       const headerRows = existingHeaderMap[`${title}!1:1`] ?? [];
       const firstRow = headerRows[0];
       needsHeaderWrite =
-        !firstRow || firstRow.every((cell) => cell.trim() === "");
+        !firstRow ||
+        firstRow.every((cell) => cell.trim() === "") ||
+        firstRow.length < headers.length;
     }
 
     if (needsHeaderWrite) {

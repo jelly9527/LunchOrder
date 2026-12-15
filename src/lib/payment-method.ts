@@ -72,3 +72,62 @@ export function buildPaymentMethodText(
 
   return { ok: true, value: parts.join("、") };
 }
+
+function splitTopLevel(raw: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "(" || ch === "（") {
+      depth += 1;
+    } else if ((ch === ")" || ch === "）") && depth > 0) {
+      depth -= 1;
+    } else if (depth === 0 && raw.startsWith(delimiter, i)) {
+      parts.push(raw.slice(start, i));
+      start = i + delimiter.length;
+      i += delimiter.length - 1;
+    }
+  }
+
+  parts.push(raw.slice(start));
+  return parts;
+}
+
+/**
+ * Extracts selectable payment method labels from a room's formatted `paymentMethod` string.
+ * Shortens `銀行轉帳（代號 ... / 帳號 ...）` to `銀行轉帳` while keeping `其他（...）` descriptive.
+ */
+export function extractRoomPaymentChoices(paymentMethod: string): string[] {
+  const trimmed = paymentMethod.trim();
+  if (!trimmed) return [];
+
+  const byComma = splitTopLevel(trimmed, "、")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const rawTokens =
+    byComma.length > 1
+      ? byComma
+      : splitTopLevel(trimmed, "/")
+          .map((part) => part.trim())
+          .filter(Boolean);
+
+  const seen = new Set<string>();
+  const choices: string[] = [];
+
+  for (const token of rawTokens) {
+    const normalized =
+      token.startsWith("銀行轉帳（") || token.startsWith("銀行轉帳(")
+        ? "銀行轉帳"
+        : token;
+
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      choices.push(normalized);
+    }
+  }
+
+  return choices;
+}

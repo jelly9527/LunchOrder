@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import OrderSummaryModal from "@/components/OrderSummaryModal";
 import { normalizeLookupKey } from "@/lib/catalog";
+import { extractRoomPaymentChoices } from "@/lib/payment-method";
 import type {
   CustomFieldDef,
   ItemSuggestion,
@@ -340,7 +341,13 @@ function PaymentCheckboxes({
           aria-label={`${item.nickname} ${item.itemName} 已付款`}
           className="h-3.5 w-3.5 rounded border-stone-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
         />
-        <span>{isPaidBusy ? "更新中..." : "已付款"}</span>
+        <span>
+          {isPaidBusy
+            ? "更新中..."
+            : item.paidByJoiner && item.paidMethod
+              ? `已付款（${item.paidMethod}）`
+              : "已付款"}
+        </span>
       </label>
 
       <label
@@ -463,6 +470,8 @@ export default function RoomClient({ roomId }: { roomId: string }) {
     Record<string, boolean>
   >({});
   const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
+  const [paymentPickerItem, setPaymentPickerItem] =
+    useState<OrderItemRecord | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [isConfirmBusy, setIsConfirmBusy] = useState(false);
@@ -615,7 +624,9 @@ export default function RoomClient({ roomId }: { roomId: string }) {
   }, [room, editingItem]);
 
   useEffect(() => {
-    if (!isHostVerifyModalOpen && !isNicknameModalOpen) return;
+    if (!isHostVerifyModalOpen && !isNicknameModalOpen && !paymentPickerItem) {
+      return;
+    }
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -625,11 +636,24 @@ export default function RoomClient({ roomId }: { roomId: string }) {
         if (isNicknameModalOpen) {
           setIsNicknameModalOpen(false);
         }
+        if (paymentPickerItem) {
+          setPaymentPickerItem(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isHostVerifyModalOpen, isNicknameModalOpen, isVerifyingHost]);
+  }, [
+    isHostVerifyModalOpen,
+    isNicknameModalOpen,
+    isVerifyingHost,
+    paymentPickerItem,
+  ]);
+
+  const roomPaymentChoices = useMemo(
+    () => (room ? extractRoomPaymentChoices(room.paymentMethod) : []),
+    [room],
+  );
 
   const currentSuggestions = useMemo(
     () => suggestions.filter((entry) => entry.source === "current"),
@@ -1090,19 +1114,44 @@ export default function RoomClient({ roomId }: { roomId: string }) {
   const handleTogglePayment = async (
     item: OrderItemRecord,
     field: "paidByJoiner" | "confirmedByHost",
+    paidMethodOverride?: string,
   ) => {
     const keySuffix = field === "paidByJoiner" ? "paid" : "confirmed";
     const pendingKey = `${item.itemId}:${keySuffix}`;
     if (pendingPaymentKeys[pendingKey]) return;
 
+    if (
+      field === "paidByJoiner" &&
+      !item.paidByJoiner &&
+      paidMethodOverride === undefined &&
+      roomPaymentChoices.length > 1
+    ) {
+      setPaymentPickerItem(item);
+      return;
+    }
+
     const previousValue = item[field];
+    const previousPaidMethod = item.paidMethod;
     const nextValue = !previousValue;
+    const resolvedPaidMethod =
+      field === "paidByJoiner"
+        ? nextValue
+          ? (paidMethodOverride ??
+            (roomPaymentChoices.length === 1 ? roomPaymentChoices[0] : ""))
+          : ""
+        : previousPaidMethod;
 
     setPendingPaymentKeys((prev) => ({ ...prev, [pendingKey]: true }));
     setItems((prev) =>
       prev.map((existing) =>
         existing.itemId === item.itemId
-          ? { ...existing, [field]: nextValue }
+          ? {
+              ...existing,
+              [field]: nextValue,
+              ...(field === "paidByJoiner"
+                ? { paidMethod: resolvedPaidMethod }
+                : {}),
+            }
           : existing,
       ),
     );
@@ -1113,6 +1162,9 @@ export default function RoomClient({ roomId }: { roomId: string }) {
           ? {
               actorNickname: normalizedNickname,
               paidByJoiner: nextValue,
+              ...(nextValue && resolvedPaidMethod
+                ? { paidMethod: resolvedPaidMethod }
+                : { paidMethod: "" }),
             }
           : {
               confirmedByHost: nextValue,
@@ -1141,7 +1193,13 @@ export default function RoomClient({ roomId }: { roomId: string }) {
         setItems((prev) =>
           prev.map((existing) =>
             existing.itemId === item.itemId
-              ? { ...existing, [field]: previousValue }
+              ? {
+                  ...existing,
+                  [field]: previousValue,
+                  ...(field === "paidByJoiner"
+                    ? { paidMethod: previousPaidMethod }
+                    : {}),
+                }
               : existing,
           ),
         );
@@ -1164,7 +1222,13 @@ export default function RoomClient({ roomId }: { roomId: string }) {
       setItems((prev) =>
         prev.map((existing) =>
           existing.itemId === item.itemId
-            ? { ...existing, [field]: previousValue }
+            ? {
+                ...existing,
+                [field]: previousValue,
+                ...(field === "paidByJoiner"
+                  ? { paidMethod: previousPaidMethod }
+                  : {}),
+              }
             : existing,
         ),
       );
@@ -2717,6 +2781,73 @@ export default function RoomClient({ roomId }: { roomId: string }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Payment Method Picker Modal */}
+      {paymentPickerItem && room && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="payment-picker-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="payment-picker-title"
+                  className="text-base font-bold text-stone-900"
+                >
+                  選擇本次付款方式
+                </h2>
+                <p className="mt-1 text-sm text-stone-600">
+                  {paymentPickerItem.nickname} — {paymentPickerItem.itemName}（$
+                  {paymentPickerItem.unitPrice * paymentPickerItem.quantity}）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentPickerItem(null)}
+                aria-label="關閉視窗"
+                className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50/80 px-3 py-2 text-xs text-stone-600 break-words">
+              本團收款資訊：{room.paymentMethod}
+            </div>
+
+            <div className="mt-4 space-y-2">
+              {roomPaymentChoices.map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  onClick={() => {
+                    const targetItem = paymentPickerItem;
+                    setPaymentPickerItem(null);
+                    void handleTogglePayment(targetItem, "paidByJoiner", choice);
+                  }}
+                  className="flex w-full items-center justify-between rounded-xl border border-stone-200 bg-white px-4 py-3 text-left text-sm font-semibold text-stone-800 transition hover:border-emerald-400 hover:bg-emerald-50/60 hover:text-emerald-900"
+                >
+                  <span>{choice}</span>
+                  <Check className="h-4 w-4 text-emerald-600" />
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPaymentPickerItem(null)}
+                className="rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50"
+              >
+                取消
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -104,6 +104,7 @@ export async function POST(
       customValuesReadable: customValidation.readable,
       paidByJoiner: false,
       confirmedByHost: false,
+      paidMethod: "",
       createdAt: now,
       updatedAt: now,
     };

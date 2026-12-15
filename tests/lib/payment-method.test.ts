@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   PAYMENT_METHOD_OPTIONS,
   buildPaymentMethodText,
+  extractRoomPaymentChoices,
 } from "@/lib/payment-method";
 
 describe("PAYMENT_METHOD_OPTIONS", () => {
@@ -115,5 +116,33 @@ describe("buildPaymentMethodText", () => {
       value:
         "LINE Pay Money、銀行轉帳（代號 812 / 帳號 28881012345678）、其他（全支付）",
     });
+  });
+});
+
+describe("extractRoomPaymentChoices", () => {
+  it("extracts multiple choices and shortens 銀行轉帳 details to 銀行轉帳", () => {
+    expect(
+      extractRoomPaymentChoices(
+        "現金、LINE Pay Money、銀行轉帳（代號 812 / 帳號 28881012345678）、其他（全支付）",
+      ),
+    ).toEqual(["現金", "LINE Pay Money", "銀行轉帳", "其他（全支付）"]);
+  });
+
+  it("extracts a single choice cleanly", () => {
+    expect(extractRoomPaymentChoices("現金")).toEqual(["現金"]);
+    expect(
+      extractRoomPaymentChoices("銀行轉帳（代號 812 / 帳號 28881012345678）"),
+    ).toEqual(["銀行轉帳"]);
+  });
+
+  it("handles legacy slash-separated choices outside parentheses", () => {
+    expect(extractRoomPaymentChoices("現金 / LINE Pay")).toEqual([
+      "現金",
+      "LINE Pay",
+    ]);
+  });
+
+  it("returns empty array for blank input", () => {
+    expect(extractRoomPaymentChoices("   ")).toEqual([]);
   });
 });

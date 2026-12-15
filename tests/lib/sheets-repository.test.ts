@@ -202,6 +202,7 @@ function makeOrderItem(overrides: Partial<OrderItemRecord> = {}): OrderItemRecor
     customValuesReadable: "辣度: 不辣",
     paidByJoiner: false,
     confirmedByHost: false,
+    paidMethod: "",
     createdAt: "2026-12-14T03:00:00.000Z",
     updatedAt: "2026-12-14T03:00:00.000Z",
     ...overrides,
@@ -742,5 +743,33 @@ describe("batchGetValues & single-round-trip operations", () => {
       () => ({ ok: true }),
     );
     expect(deletedMissing).toEqual({ status: "not_found", reason: "item" });
+  });
+
+  it("upgrades a legacy 12-column OrderItems header row to include paid_method and persists paidMethod", async () => {
+    const adapter = new FakeSheetsAdapter();
+    adapter.seedSheet(SHEET_TABS.ROOMS, [ROOM_HEADERS]);
+    adapter.seedSheet(SHEET_TABS.ORDER_ITEMS, [ORDER_ITEM_HEADERS.slice(0, 12)]);
+    adapter.seedSheet(SHEET_TABS.MENU_CATALOG, [MENU_CATALOG_HEADERS]);
+
+    const repo = new LunchOrderRepository(adapter);
+    await repo.ensureInitialized();
+
+    expect(adapter.getRawRows(SHEET_TABS.ORDER_ITEMS)[0]).toEqual(
+      ORDER_ITEM_HEADERS,
+    );
+
+    await repo.createRoom(makeRoom({ roomId: "room-legacy" }));
+    await repo.addOrderItem(
+      makeOrderItem({
+        itemId: "item-pm",
+        roomId: "room-legacy",
+        paidByJoiner: true,
+        paidMethod: "銀行轉帳",
+      }),
+      "八方雲集",
+    );
+
+    const saved = await repo.getOrderItemById("room-legacy", "item-pm");
+    expect(saved?.paidMethod).toBe("銀行轉帳");
   });
 });
