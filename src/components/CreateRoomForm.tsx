@@ -90,7 +90,8 @@ export default function CreateRoomForm() {
   const [selectedPaymentMethods, setSelectedPaymentMethods] = useState<
     PaymentMethodOption[]
   >([]);
-  const [bankAccount, setBankAccount] = useState("");
+  const [bankCode, setBankCode] = useState("");
+  const [bankAccountNumber, setBankAccountNumber] = useState("");
   const [otherPaymentDetail, setOtherPaymentDetail] = useState("");
   const [roomPassword, setRoomPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -126,7 +127,7 @@ export default function CreateRoomForm() {
     };
   }, []);
 
-    const handleTogglePaymentMethod = (option: PaymentMethodOption) => {
+  const handleTogglePaymentMethod = (option: PaymentMethodOption) => {
     setSelectedPaymentMethods((prev) =>
       prev.includes(option)
         ? prev.filter((item) => item !== option)
@@ -197,7 +198,8 @@ export default function CreateRoomForm() {
 
     const paymentResult = buildPaymentMethodText({
       selectedMethods: selectedPaymentMethods,
-      bankAccount,
+      bankCode,
+      bankAccountNumber,
       otherDetail: otherPaymentDetail,
     });
     if (!paymentResult.ok) {
@@ -613,24 +615,56 @@ export default function CreateRoomForm() {
 
               {selectedPaymentMethods.includes("銀行轉帳") && (
                 <div className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3">
-                  <label
-                    htmlFor="bankAccount"
-                    className="block text-xs font-medium text-stone-800"
-                  >
-                    銀行帳戶 <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    id="bankAccount"
-                    type="text"
-                    value={bankAccount}
-                    onChange={(e) => {
-                      setBankAccount(e.target.value);
-                      setFormError(null);
-                    }}
-                    placeholder="例如：台新 (812) 2888-10-1234567-8（王小明）"
-                    aria-required="true"
-                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
-                  />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-[140px_1fr]">
+                    <div>
+                      <label
+                        htmlFor="bankCode"
+                        className="block text-xs font-medium text-stone-800"
+                      >
+                        銀行代號 <span className="text-rose-600">*</span>
+                      </label>
+                      <input
+                        id="bankCode"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={10}
+                        value={bankCode}
+                        onChange={(e) => {
+                          setBankCode(e.target.value.replace(/\D/g, ""));
+                          setFormError(null);
+                        }}
+                        placeholder="例如：812"
+                        aria-required="true"
+                        className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-mono text-sm text-stone-900 placeholder:font-sans placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="bankAccountNumber"
+                        className="block text-xs font-medium text-stone-800"
+                      >
+                        銀行帳號 <span className="text-rose-600">*</span>
+                      </label>
+                      <input
+                        id="bankAccountNumber"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={bankAccountNumber}
+                        onChange={(e) => {
+                          setBankAccountNumber(e.target.value.replace(/\D/g, ""));
+                          setFormError(null);
+                        }}
+                        placeholder="例如：28881012345678（純數字）"
+                        aria-required="true"
+                        className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-mono text-sm text-stone-900 placeholder:font-sans placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <p className="mt-1.5 text-xs text-stone-500">
+                    僅限輸入純數字，系統會自動過濾「-」與其他符號。
+                  </p>
                 </div>
               )}
 

@@ -20,8 +20,6 @@ describe("buildPaymentMethodText", () => {
     expect(
       buildPaymentMethodText({
         selectedMethods: [],
-        bankAccount: "",
-        otherDetail: "",
       }),
     ).toEqual({
       ok: false,
@@ -40,15 +38,55 @@ describe("buildPaymentMethodText", () => {
     });
   });
 
-  it("requires bankAccount when 銀行轉帳 is selected", () => {
+  it("requires bankCode when 銀行轉帳 is selected", () => {
     expect(
       buildPaymentMethodText({
         selectedMethods: ["現金", "銀行轉帳"],
-        bankAccount: "   ",
+        bankCode: "   ",
+        bankAccountNumber: "28881012345678",
       }),
     ).toEqual({
       ok: false,
-      error: "已選擇銀行轉帳，請輸入銀行帳戶",
+      error: "已選擇銀行轉帳，請輸入銀行代號",
+    });
+  });
+
+  it("rejects non-digit characters in bankCode", () => {
+    expect(
+      buildPaymentMethodText({
+        selectedMethods: ["銀行轉帳"],
+        bankCode: "812-A",
+        bankAccountNumber: "28881012345678",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "銀行代號僅能輸入純數字",
+    });
+  });
+
+  it("requires bankAccountNumber when 銀行轉帳 is selected", () => {
+    expect(
+      buildPaymentMethodText({
+        selectedMethods: ["銀行轉帳"],
+        bankCode: "812",
+        bankAccountNumber: "   ",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "已選擇銀行轉帳，請輸入銀行帳號",
+    });
+  });
+
+  it("rejects non-digit characters in bankAccountNumber", () => {
+    expect(
+      buildPaymentMethodText({
+        selectedMethods: ["銀行轉帳"],
+        bankCode: "812",
+        bankAccountNumber: "2888-10-123456",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "銀行帳號僅能輸入純數字",
     });
   });
 
@@ -64,16 +102,18 @@ describe("buildPaymentMethodText", () => {
     });
   });
 
-  it("formats 銀行轉帳 account and 其他 detail together with other options", () => {
+  it("formats 銀行轉帳 code/account and 其他 detail together with other options", () => {
     expect(
       buildPaymentMethodText({
         selectedMethods: ["其他", "銀行轉帳", "LINE Pay Money"],
-        bankAccount: " 台新(812) 2888-10-123456 ",
+        bankCode: "812",
+        bankAccountNumber: "28881012345678",
         otherDetail: " 全支付 ",
       }),
     ).toEqual({
       ok: true,
-      value: "LINE Pay Money、銀行轉帳（台新(812) 2888-10-123456）、其他（全支付）",
+      value:
+        "LINE Pay Money、銀行轉帳（代號 812 / 帳號 28881012345678）、其他（全支付）",
     });
   });
 });
