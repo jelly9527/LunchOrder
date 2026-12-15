@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "公司訂午餐團購系統",
-  description: "免登入、輕量化的公司內部訂午餐團購與對帳管理網頁",
+  title: "點餐小幫手",
+  description: "免登入、輕量化的訂餐團購與對帳管理網頁",
 };
 
 export default function RootLayout({

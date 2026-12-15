@@ -126,7 +126,7 @@ export default function HomeClient() {
             </div>
             <div>
               <h1 className="text-xl font-bold tracking-tight text-stone-900 sm:text-2xl">
-                公司訂午餐團購
+                點餐小幫手
               </h1>
               <p className="text-sm text-stone-500">
                 免登入快速跟團點餐、彙整明細與收款對帳

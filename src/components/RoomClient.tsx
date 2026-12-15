@@ -2828,7 +2828,7 @@ export default function RoomClient({ roomId }: { roomId: string }) {
             </div>
 
             <div className="mt-3 rounded-xl border border-stone-200 bg-stone-50/80 px-3 py-2 text-xs text-stone-600 break-words">
-              本團收款資訊：{room.paymentMethod}
+              收款資訊：{room.paymentMethod}
             </div>
 
             <div className="mt-4 space-y-2">
